@@ -49,6 +49,18 @@ The screenshots are rendered on a PC by the firmware's own drawing code (`tools/
 - A NetBird network (cloud or self-hosted) and a setup key.
 - ESP-IDF 6.2 to build. Tested with the VNC servers x11vnc and TigerVNC (Xvnc), and with OpenSSH.
 
+## Install without building
+
+Download from [Releases](https://github.com/jose1711/remotebird/releases):
+
+- `RemoteBird-vX.Y.Z.bin`: app image for M5Launcher. Copy it to the SD card and choose **SD → RemoteBird-….bin → Install**.
+- `RemoteBird-vX.Y.Z-merged.bin`: full image with bootloader and partition table, for flashing over USB without M5Launcher:
+  `esptool.py --chip esp32s3 write_flash 0x0 RemoteBird-vX.Y.Z-merged.bin`.
+  M5Launcher accepts this image too.
+
+On the first start the device asks for the Wi-Fi network, the management URL and the setup key, and saves them to the card.
+You can also prepare the card on a PC with `./deploy.sh --no-build …` (see below) or write the files by hand.
+
 ## Quick start
 
 1. Build and copy the firmware to the card. In M5Launcher enable USB SD mode, connect the
