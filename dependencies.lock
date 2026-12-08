@@ -1,0 +1,17 @@
+dependencies:
+  idf:
+    source:
+      type: idf
+    version: 6.2.0
+  netbird_lite:
+    dependencies: []
+    source:
+      path: components/netbird_lite
+      type: local
+    version: 0.3.0
+direct_dependencies:
+- idf
+- netbird_lite
+manifest_hash: 4a915d8697c532b4234a2f70301f202b8c197f497110bab2dc282f79ac65ab29
+target: esp32s3
+version: 3.0.0

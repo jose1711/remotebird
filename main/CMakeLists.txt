@@ -1,0 +1,3 @@
+idf_component_register(SRCS "rfb.c" "rfb_inflate.c" "portal.c" "wg_net.c" "ssh.c" "ssh_crypto.c" "ssh_app.c" "keymenu.c" "fonts.c" "led.c" "session_stats.c" "term.c" "vnc.c" "sd_settings.c" "main.c" "keyboard.c" "status_display.c" INCLUDE_DIRS "." PRIV_REQUIRES netbird_lite esp_rom lwip esp_timer wpa_supplicant esp_wifi esp_event esp_netif nvs_flash esp_system esp_lcd esp_driver_spi esp_driver_rmt esp_driver_gpio esp_driver_i2c esp_driver_sdspi fatfs sdmmc)
+target_include_directories(${COMPONENT_LIB} PRIVATE "$ENV{IDF_PATH}/components/wpa_supplicant/src/crypto")
+target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../components/netbird_lite/vendor/tweetnacl")

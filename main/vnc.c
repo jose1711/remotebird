@@ -1,0 +1,156 @@
+#include "vnc.h"
+#include "rfb.h"
+#include "keyboard.h"
+#include "status_display.h"
+#include "wg_net.h"
+#include "keymenu.h"
+#include "keycodes.h"
+#include "sd_settings.h"
+#include "led.h"
+#include "session_stats.h"
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+typedef uint8_t u8;
+typedef uint32_t u32;
+#include "des_i.h"
+
+typedef struct {
+    int fd;
+    bool (*online)(void);
+} session_t;
+
+static void vnc_encrypt(const char *password, uint8_t challenge[16])
+{
+    uint8_t key[8] = {0};
+    uint32_t enc[32], dec[32];
+    for (unsigned i = 0; i < 8 && password[i]; ++i) {
+        uint8_t value = password[i];
+        for (int bit = 0; bit < 8; ++bit) {
+            key[i] = (key[i] << 1) | (value & 1);
+            value >>= 1;
+        }
+    }
+    des_key_setup(key, enc, dec);
+    for (int i = 0; i < 16; i += 8) des_block_encrypt(challenge + i, enc, challenge + i);
+    explicit_bzero(key, sizeof(key));
+    explicit_bzero(enc, sizeof(enc));
+    explicit_bzero(dec, sizeof(dec));
+}
+
+static int io_recv(void *ctx, void *data, size_t size, int timeout_ms)
+{
+    return wg_recv(((session_t *)ctx)->fd, data, size, timeout_ms);
+}
+
+static bool io_send(void *ctx, const void *data, size_t size)
+{
+    return wg_send(((session_t *)ctx)->fd, data, size);
+}
+
+static void io_draw(void *ctx, unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pixels)
+{
+    (void)ctx;
+    display_rect(x, y, w, h, pixels);
+}
+
+static void io_label(void *ctx, const char *text)
+{
+    (void)ctx;
+    display_label(text);
+}
+
+static unsigned colour_mode; // RFB_MODE_*, kept until reboot
+static unsigned subpixel;    // RFB_SUBPIX_*, from SUBPIX.TXT
+static const char *const subpixel_names[RFB_SUBPIX_COUNT] = {"off", "v-rgb", "v-bgr", "h-rgb", "h-bgr"};
+
+void vnc_set_subpixel(const char *name)
+{
+    subpixel = RFB_SUBPIX_OFF;
+    for (unsigned i = 0; name && i < RFB_SUBPIX_COUNT; ++i)
+        if (!strcmp(name, subpixel_names[i])) subpixel = i;
+}
+
+static void io_mouse_mode(void *ctx, bool on)
+{
+    (void)ctx;
+    if (on) led_set(0, 0, 24); // dim blue while the keys move the pointer
+    else led_set(0, 0, 0);
+}
+
+static void io_subpixel_chosen(void *ctx, unsigned value)
+{
+    (void)ctx;
+    if (value < RFB_SUBPIX_COUNT) sd_write_setting("SUBPIX.TXT", subpixel_names[value]);
+}
+
+static int64_t io_now_ms(void *ctx)
+{
+    (void)ctx;
+    return esp_timer_get_time() / 1000;
+}
+
+// Keys produced by the Fn+K menu, handed to the viewer one by one.
+static int queued[3], queued_n, queued_i;
+
+static int io_key(void *ctx)
+{
+    session_t *s = ctx;
+    session_stats_sample();
+    if (!s->online()) return RFB_KEY_ABORT;
+    if (queued_i < queued_n) return queued[queued_i++];
+    int key = keyboard_read_char();
+    if ((key & KEY_FN) && (key & KEY_CODE_MASK) == 'k' && !(key & KEY_REPEAT)) {
+        int pick = keymenu_pick();
+        queued_n = queued_i = 0;
+        if (pick) {
+            queued[queued_n++] = pick;
+            // releases Ctrl/Alt of a combination such as Ctrl+Alt+Del on the server
+            queued[queued_n++] = KEY_MODS | (keyboard_mods() & (KEY_CTRL | KEY_ALT | KEY_OPT));
+        }
+        queued[queued_n++] = KEY_FN | 'r'; // repaint the picture under the menu
+        return queued[queued_i++];
+    }
+    return key;
+}
+
+const char *vnc_connect(const char *endpoint, const char *password, bool (*online)(void))
+{
+    session_t s = {.fd = -1, .online = online};
+    session_stats_start(); // also counts a failed connection attempt
+    const char *error = wg_tcp_connect(endpoint, 5900, &s.fd);
+    if (error) return error;
+    rfb_io_t io = {io_recv, io_send, io_draw, io_key, vnc_encrypt, &s, RFB_ENC_ALL, io_label, &colour_mode, io_now_ms, &subpixel, io_subpixel_chosen, io_mouse_mode};
+    ESP_LOGI("vnc", "free heap %u, largest block %u", (unsigned)esp_get_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    error = rfb_view(&io, password);
+    if (error && !strcmp(error, "No memory for view")) {
+        static char message[40];
+        snprintf(message, sizeof(message), "No RAM: %uK free %uK blk",
+                 (unsigned)(esp_get_free_heap_size() / 1024),
+                 (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) / 1024));
+        error = message;
+    }
+    close(s.fd);
+    return error;
+}
+
+bool vnc_error_is_permanent(const char *error)
+{
+    static const char *const permanent[] = {
+        "Login rejected", "Auth required", "VNC auth unavailable", "Requires RFB 3.8",
+        "Invalid IP:port", "Server refused",
+    };
+    if (!strncmp(error, "No RAM", 6)) return true;
+    for (size_t i = 0; i < sizeof(permanent) / sizeof(permanent[0]); ++i)
+        if (!strcmp(error, permanent[i])) return true;
+    return false;
+}

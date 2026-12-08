@@ -1,0 +1,776 @@
+#include <stdbool.h>
+#include <string.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include "keyboard.h"
+#include "keycodes.h"
+#include "vnc.h"
+#include "ssh_app.h"
+#include "portal.h"
+#include "led.h"
+#include "session_stats.h"
+#include "term.h"
+#include "sd_settings.h"
+
+#include "esp_event.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/task.h"
+#include "netbird_lite.h"
+#include "nvs_flash.h"
+#include "sdkconfig.h"
+#include "status_display.h"
+
+static const char *TAG = "remotebird";
+#ifdef CONFIG_EXAMPLE_USE_OPENETH
+#include "protocol_examples_common.h"
+#else
+static EventGroupHandle_t network;
+#define HAS_IP BIT0
+#define CHECK_PORTAL BIT1 // a new IP: look for a captive portal
+
+static void network_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        xEventGroupSetBits(network, HAS_IP | CHECK_PORTAL);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        ESP_LOGW(TAG, "Wi-Fi disconnected, reason=%u", (unsigned)((wifi_event_sta_disconnected_t *)data)->reason);
+        xEventGroupClearBits(network, HAS_IP);
+    }
+}
+
+#endif
+
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+static bool onboard_input;
+
+// Edits `out` in a working copy: Enter stores it and returns true; Esc (Fn+`) or the G0 button
+// keep the previous value and return false.
+static bool prompt_line(const char *label, char *out, size_t capacity, bool required, bool secret)
+{
+    const char *hint = onboard_input ? "Enter OK  Esc back" : "Type via USB";
+    bool masked = secret;
+    if (secret && onboard_input) hint = "Tab show Enter Esc";
+    char work[130];
+    if (capacity > sizeof(work)) capacity = sizeof(work);
+    strlcpy(work, out, capacity);
+    size_t used = strlen(work);
+    printf("%s: ", label);
+    fflush(stdout);
+    display_field(label, work, masked, hint);
+    for (;;) {
+        int key = onboard_input ? keyboard_read_char() & ~KEY_REPEAT : 0;
+        if (!key) {
+            unsigned char byte;
+            if (read(STDIN_FILENO, &byte, 1) != 1) {
+                vTaskDelay(pdMS_TO_TICKS(15));
+                continue;
+            }
+            key = byte;
+        }
+        int code = key & KEY_CODE_MASK;
+        if (code == KEY_ESC || code == KEY_BACK) {
+            explicit_bzero(work, sizeof(work));
+            puts("");
+            return false;
+        }
+        if (key == '\n' || key == '\r') {
+            if (used || !required) {
+                memcpy(out, work, used + 1);
+                explicit_bzero(work, sizeof(work));
+                puts("");
+                return true;
+            }
+            display_field(label, work, masked, "Value required");
+            continue;
+        }
+        if (key == '\t' && secret) {
+            masked = !masked;
+            hint = masked ? "Tab show Enter Esc" : "Tab hide Enter Esc";
+            display_field(label, work, masked, hint);
+            continue;
+        }
+        if (key == '\b' || key == 127) {
+            if (used) --used;
+        } else if (key >= 32 && key < 127) {
+            if (used >= capacity - 1) {
+                display_field(label, work, masked, "Full / Del to edit");
+                continue;
+            }
+            work[used++] = (char)key;
+        } else {
+            continue;
+        }
+        work[used] = 0;
+        display_field(label, work, masked, hint);
+    }
+}
+#endif
+
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+static bool wifi_online(void)
+{
+    return (xEventGroupGetBits(network) & HAS_IP) != 0;
+}
+
+// VNC target from VNC.TXT (editable); the password is kept in RAM until reboot.
+static char vnc_endpoint[22];
+static char vnc_password[9];
+static char vnc_password_for[22]; // the endpoint the password belongs to
+static bool vnc_password_known, vnc_resume;
+
+// One line in LOG.TXT with uptime, Wi-Fi/relay state and memory.
+static void log_event(const char *what, const char *detail)
+{
+    nbl_status_t status = {0};
+    nbl_get_status(&status);
+    char line[256];
+    snprintf(line, sizeof(line), "%llus %s: %s | wifi=%d state=%d relay=%d heap=%u blk=%u min=%u",
+             (unsigned long long)(esp_timer_get_time() / 1000000), what, detail, (int)wifi_online(),
+             (int)status.state, (int)status.relay_up, (unsigned)esp_get_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
+             (unsigned)esp_get_minimum_free_heap_size());
+    sd_log(line);
+}
+
+static bool stop_requested(void)
+{
+    int key = keyboard_read_char();
+    int code = key & KEY_CODE_MASK;
+    return code == KEY_ESC || code == KEY_BACK || ((key & KEY_FN) && code == 'q');
+}
+
+// Shows an error in full and waits: true for Enter (retry or edit), false for Esc/G0/Fn+Q.
+static bool error_choice(const char *title, const char *error, const char *hint)
+{
+    display_message(title, error, hint);
+    for (;;) {
+        int key = keyboard_read_char();
+        int code = key & KEY_CODE_MASK;
+        if (key & KEY_REPEAT) continue;
+        if (code == '\n') return true;
+        if (code == KEY_ESC || code == KEY_BACK || code == '`' || ((key & KEY_FN) && code == 'q')) return false;
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+}
+
+static void open_viewer(bool resume)
+{
+again:
+    vnc_resume = false;
+    if (!resume) {
+        if (!prompt_line("VNC IP[:port]", vnc_endpoint, sizeof(vnc_endpoint), false, false) || !vnc_endpoint[0])
+            return;
+    }
+    resume = false;
+    if (vnc_password_known && strcmp(vnc_password_for, vnc_endpoint)) { // another server
+        explicit_bzero(vnc_password, sizeof(vnc_password));
+        vnc_password_known = false;
+    }
+    if (!vnc_password_known) {
+        if (!prompt_line("VNC password", vnc_password, sizeof(vnc_password), false, true)) return;
+        strlcpy(vnc_password_for, vnc_endpoint, sizeof(vnc_password_for));
+        vnc_password_known = true;
+    }
+    for (bool retry = resume;; retry = true) {
+        status_display(retry ? "VNC RECONNECTING" : "VNC CONNECTING", vnc_endpoint);
+        const char *error = vnc_connect(vnc_endpoint, vnc_password, wifi_online);
+        char stats[96], line[160];
+        session_stats_text(stats, sizeof(stats));
+        snprintf(line, sizeof(line), "%s, %s", error ? error : "closed", stats);
+        log_event("VNC", line); // every session end, with the lowest free RAM it saw
+        if (!error) return; // closed with Fn+Q
+        ESP_LOGW(TAG, "VNC: %s", error);
+        if (vnc_error_is_permanent(error)) {
+            if (strstr(error, "Login") || strstr(error, "Auth") || strstr(error, "auth")) {
+                explicit_bzero(vnc_password, sizeof(vnc_password));
+                vnc_password_known = false;
+            }
+            if (error_choice("VNC ERROR", error, "Enter: edit and retry   Esc: back")) goto again;
+            return;
+        }
+        if (!wifi_online()) { // the main loop reconnects Wi-Fi, then resumes the viewer
+            vnc_resume = true;
+            return;
+        }
+        char lost[80];
+        snprintf(lost, sizeof(lost), "%s - reconnecting in 3 s.", error);
+        display_message("VNC CONNECTION LOST", lost, "Esc or G0: stop");
+        for (int i = 0; i < 30; ++i) {
+            if (stop_requested()) return;
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
+}
+
+// ---- Wi-Fi scan ---------------------------------------------------------------
+
+static void portal_progress(void *ctx, const char *step, const char *url)
+{
+    (void)ctx;
+    const char *host = strstr(url, "://");
+    host = host ? host + 3 : url;
+    char line[40];
+    snprintf(line, sizeof(line), "%.*s", (int)strcspn(host, "/?#"), host);
+    status_display3("WI-FI PORTAL", step, line);
+}
+
+static void portal_save(void *ctx, const char *html)
+{
+    (void)ctx;
+    sd_write_setting("PORTAL.HTM", html);
+}
+
+// Free Wi-Fi with "accept the terms": passes the portal like a click; the first portal page is
+// kept in PORTAL.HTM so that an unsupported portal can be looked at.
+static void portal_login(bool save_page)
+{
+    portal_io_t io = {.progress = portal_progress, .save_page = save_page ? portal_save : NULL};
+    char detail[64];
+    portal_result_t r = portal_check(&io, detail, sizeof(detail));
+    char line[96];
+    snprintf(line, sizeof(line), "%s%s%s", portal_result_name(r), detail[0] ? ": " : "", detail);
+    ESP_LOGI(TAG, "portal check: %s", line);
+    if (r == PORTAL_OPEN) return;
+    log_event("portal", line);
+    if (r == PORTAL_LOGGED_IN) {
+        status_display("PORTAL ACCEPTED", "Internet is open");
+        vTaskDelay(pdMS_TO_TICKS(1500));
+    } else if (r == PORTAL_STUCK) {
+        status_display3("PORTAL NOT PASSED", detail, "Page saved: PORTAL.HTM");
+        vTaskDelay(pdMS_TO_TICKS(3000));
+    }
+}
+
+static bool wifi_running;
+
+// Scans, lets the user pick a network (and type its password) and stores it as a profile
+// in RAM and WIFI.TXT. Returns true when *profile now names the network to join; Wi-Fi is
+// then stopped so that the main loop applies the new configuration.
+static bool wifi_pick(netbird_settings_t *st, size_t *profile)
+{
+    if (!wifi_running) {
+        wifi_config_t empty = {0};
+        esp_wifi_set_config(WIFI_IF_STA, &empty);
+        if (esp_wifi_start() != ESP_OK) return false;
+        wifi_running = true;
+    } else if (!wifi_online()) {
+        esp_wifi_disconnect(); // a scan is refused while a connection attempt runs
+    }
+    enum { MAX_AP = 24, ROWS = 13 };
+    wifi_ap_record_t *ap = calloc(MAX_AP, sizeof(*ap));
+    if (!ap) return false;
+    uint16_t n = 0;
+    int sel = 0, top = 0;
+    bool rescan = true, redraw = false, picked = false;
+    for (;;) {
+        if (rescan) {
+            status_display("SCANNING WI-FI", "");
+            n = 0;
+            const wifi_scan_config_t cfg = {.show_hidden = false};
+            if (esp_wifi_scan_start(&cfg, true) == ESP_OK) {
+                n = MAX_AP;
+                if (esp_wifi_scan_get_ap_records(&n, ap) != ESP_OK) n = 0;
+            }
+            // strongest first, one entry per SSID
+            for (int i = 0; i < n; ++i)
+                for (int j = i + 1; j < n; ++j)
+                    if (ap[j].rssi > ap[i].rssi) {
+                        wifi_ap_record_t t = ap[i];
+                        ap[i] = ap[j], ap[j] = t;
+                    }
+            int k = 0;
+            for (int i = 0; i < n; ++i) {
+                bool dup = !ap[i].ssid[0];
+                for (int j = 0; j < k && !dup; ++j) dup = !strcmp((char *)ap[i].ssid, (char *)ap[j].ssid);
+                if (!dup) ap[k++] = ap[i];
+            }
+            n = k;
+            sel = top = 0;
+            rescan = false;
+            redraw = true;
+        }
+        int items = n + 1; // last item: type an SSID
+        if (redraw) {
+            char line[48];
+            snprintf(line, sizeof(line), "WI-FI %d found  R:rescan Esc", n);
+            display_text_line(0, line, true);
+            if (sel < top) top = sel;
+            if (sel >= top + ROWS) top = sel - ROWS + 1;
+            for (int r = 0; r < ROWS; ++r) {
+                int i = top + r;
+                line[0] = 0;
+                if (i < n) {
+                    snprintf(line, sizeof(line), "%c %-28.28s %4d", ap[i].authmode == WIFI_AUTH_OPEN ? ' ' : '*',
+                             (char *)ap[i].ssid, ap[i].rssi);
+                } else if (i == n) {
+                    strcpy(line, "  (type an SSID)");
+                }
+                display_text_line(1 + r, line, i == sel && i < items);
+            }
+            display_text_line(14, "", false);
+            display_text_line(15, "* = password  ;/. select  Enter", false);
+            display_term_clear_bottom(TERM_ROWS * 8);
+            redraw = false;
+        }
+        int key = keyboard_read_char();
+        int code = key & KEY_CODE_MASK;
+        if (code == ';' || code == KEY_UP) {
+            sel = (sel + items - 1) % items;
+            redraw = true;
+        } else if (code == '.' || code == KEY_DOWN) {
+            sel = (sel + 1) % items;
+            redraw = true;
+        } else if (key & KEY_REPEAT) {
+            // only navigation repeats
+        } else if (code == 'r' || code == 'R') {
+            rescan = true;
+        } else if (code == KEY_ESC || code == KEY_BACK || code == '`' || ((key & KEY_FN) && code == 'q')) {
+            break;
+        } else if (code == '\n') {
+            wifi_profile_t p = {0};
+            if (sel < n) {
+                strlcpy(p.ssid, (char *)ap[sel].ssid, sizeof(p.ssid));
+            } else {
+                if (!prompt_line("Wi-Fi SSID", p.ssid, sizeof(p.ssid), false, false) || !p.ssid[0]) {
+                    redraw = true;
+                    continue;
+                }
+            }
+            size_t idx = st->profile_count;
+            for (size_t i = 0; i < st->profile_count; ++i)
+                if (!strcmp(st->profiles[i].ssid, p.ssid)) idx = i;
+            if (sel >= n || ap[sel].authmode != WIFI_AUTH_OPEN) {
+                if (idx < st->profile_count) strlcpy(p.password, st->profiles[idx].password, sizeof(p.password));
+                if (!prompt_line("Wi-Fi password", p.password, sizeof(p.password), false, true)) {
+                    explicit_bzero(&p, sizeof(p)); // Esc: back to the list
+                    redraw = true;
+                    continue;
+                }
+            }
+            if (idx == st->profile_count) {
+                if (st->profile_count == 1 && !st->profiles[0].ssid[0]) idx = 0; // empty placeholder
+                else if (st->profile_count < MAX_WIFI_PROFILES) st->profile_count++;
+                else idx = MAX_WIFI_PROFILES - 1; // full: replace the last profile
+            }
+            if (!st->profile_count) st->profile_count = 1;
+            st->profiles[idx] = p;
+            explicit_bzero(&p, sizeof(p));
+            *profile = idx;
+            esp_err_t err = sd_save_wifi(st->profiles, st->profile_count);
+            status_display(err == ESP_OK ? "SAVED TO WIFI.TXT" : "NOT SAVED (SD)", st->profiles[idx].ssid);
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            picked = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+    free(ap);
+    if (picked || !wifi_online()) { // apply the new network, or retry the old one
+        esp_wifi_stop();
+        xEventGroupClearBits(network, HAS_IP);
+        wifi_running = false;
+    }
+    return picked;
+}
+
+// SSH target from SSH.TXT (editable), key from ID_ED25519; the password stays in RAM until reboot.
+static char ssh_target[64], ssh_password[64];
+static char ssh_password_for[64]; // user@host[:port] the password belongs to
+static bool ssh_password_known, ssh_has_key;
+static uint8_t ssh_key[64];
+
+static void open_ssh(const char *ip)
+{
+    if (ip) { // from the peer list: keep the user name of SSH.TXT
+        char user[33] = "root";
+        const char *at = strchr(ssh_target, '@');
+        if (at && at > ssh_target && (size_t)(at - ssh_target) < sizeof(user)) {
+            memcpy(user, ssh_target, at - ssh_target);
+            user[at - ssh_target] = 0;
+        }
+        snprintf(ssh_target, sizeof(ssh_target), "%s@%s", user, ip);
+    }
+again:
+    if (!prompt_line("SSH user@IP[:port]", ssh_target, sizeof(ssh_target), false, false) || !ssh_target[0]) return;
+    if (ssh_password_known && strcmp(ssh_password_for, ssh_target)) { // another user or server
+        explicit_bzero(ssh_password, sizeof(ssh_password));
+        ssh_password_known = false;
+    }
+    for (int attempt = 0;; ++attempt) {
+        if (!ssh_has_key && !ssh_password_known) {
+            if (!prompt_line("SSH password", ssh_password, sizeof(ssh_password), false, true)) return;
+            strlcpy(ssh_password_for, ssh_target, sizeof(ssh_password_for));
+            ssh_password_known = true;
+        }
+        bool auth_failed = false;
+        const char *error = ssh_app_run(ssh_target, ssh_password_known ? ssh_password : NULL,
+                                        ssh_has_key ? ssh_key : NULL, wifi_online, &auth_failed);
+        char stats[96], line[160];
+        session_stats_text(stats, sizeof(stats));
+        snprintf(line, sizeof(line), "%s, %s", error ? error : "closed", stats);
+        log_event("SSH", line);
+        if (!error) return; // the shell exited or Fn+Q
+        ESP_LOGW(TAG, "SSH: %s", error);
+        if (auth_failed) {
+            explicit_bzero(ssh_password, sizeof(ssh_password));
+            ssh_password_known = false;
+            if (attempt == 0) { // the key or the cached password was rejected: ask once
+                if (!error_choice("SSH LOGIN", error, "Enter: type the password   Esc: back")) return;
+                if (!prompt_line("SSH password", ssh_password, sizeof(ssh_password), false, true)) return;
+                strlcpy(ssh_password_for, ssh_target, sizeof(ssh_password_for));
+                ssh_password_known = true;
+                continue;
+            }
+        }
+        // login problems: edit target and password; connection problems: just try again
+        if (!error_choice("SSH ERROR", error, auth_failed ? "Enter: edit   Esc: back" : "Enter: retry   Esc: back"))
+            return;
+        if (auth_failed) goto again;
+    }
+}
+
+// List of the peers this device can reach; V/S open VNC or SSH to the selected one.
+static void peers_view(void)
+{
+    char sel_ip[16] = ""; // the selection follows the peer, not the row
+    int sel = 0;
+    int64_t next = 0;
+    bool redraw = true;
+    for (;;) {
+        if (!wifi_online()) return;
+        nbl_peer_info_t peers[8];
+        int n = nbl_get_peers(peers, 8);
+        int found = -1;
+        for (int i = 0; i < n; ++i)
+            if (!strcmp(peers[i].ip, sel_ip)) found = i;
+        if (found >= 0) sel = found;
+        else if (sel >= n) sel = n ? n - 1 : 0; // the selected peer went away: pick again
+        if (n) strlcpy(sel_ip, peers[sel].ip, sizeof(sel_ip));
+        if (redraw || esp_timer_get_time() >= next) {
+            nbl_status_t st = {0};
+            nbl_get_status(&st);
+            char line[64];
+            snprintf(line, sizeof(line), "PEERS %d of %d, %d up", n, st.peers_in_map, st.peers_up);
+            display_text_line(0, line, true);
+            for (int i = 0; i < 12; ++i) {
+                line[0] = 0;
+                if (i < n) {
+                    char label[21];
+                    size_t k = strcspn(peers[i].name, ".");
+                    if (!k) strlcpy(label, "?", sizeof(label));
+                    else snprintf(label, sizeof(label), "%.*s", (int)(k < 20 ? k : 20), peers[i].name);
+                    snprintf(line, sizeof(line), "%c %-20s %s", peers[i].up ? '*' : ' ', label, peers[i].ip);
+                } else if (i == 0) {
+                    strlcpy(line, "No reachable peer in the map yet.", sizeof(line));
+                }
+                display_text_line(1 + i, line, i == sel && i < n);
+            }
+            display_text_line(13, "", false);
+            if (n) { // the selected peer in full
+                display_text_line(14, peers[sel].name[0] ? peers[sel].name : peers[sel].ip, false);
+                snprintf(line, sizeof(line), "%s  V:VNC S:SSH Esc", peers[sel].up ? "tunnel up" : "no tunnel");
+                display_text_line(15, line, false);
+            } else {
+                display_text_line(14, "", false);
+                display_text_line(15, "Esc or G0: back", false);
+            }
+            display_term_clear_bottom(TERM_ROWS * 8);
+            next = esp_timer_get_time() + 1000000;
+            redraw = false;
+        }
+        int key = keyboard_read_char();
+        int code = key & KEY_CODE_MASK;
+        if (code == ';' || code == KEY_UP) {
+            if (sel > 0) strlcpy(sel_ip, peers[sel - 1].ip, sizeof(sel_ip));
+            redraw = true;
+        } else if (code == '.' || code == KEY_DOWN) {
+            if (sel + 1 < n) strlcpy(sel_ip, peers[sel + 1].ip, sizeof(sel_ip));
+            redraw = true;
+        } else if (key & KEY_REPEAT) {
+            // only navigation repeats
+        } else if ((code == 'v' || code == 'V' || code == '\n') && n) {
+            strlcpy(vnc_endpoint, peers[sel].ip, sizeof(vnc_endpoint));
+            open_viewer(false);
+            redraw = true;
+        } else if ((code == 's' || code == 'S') && n) {
+            open_ssh(peers[sel].ip);
+            redraw = true;
+        } else if (code == KEY_ESC || code == KEY_BACK || code == '`' || code == 'q' || ((key & KEY_FN) && code == 'q')) {
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(40));
+    }
+}
+
+static const char *reset_name(esp_reset_reason_t reason)
+{
+    switch (reason) {
+    case ESP_RST_POWERON: return "POWER ON";
+    case ESP_RST_SW: return "SOFTWARE";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_TASK_WDT: return "TASK WATCHDOG";
+    case ESP_RST_INT_WDT: return "INTERRUPT WATCHDOG";
+    case ESP_RST_WDT: return "WATCHDOG";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_CPU_LOCKUP: return "CPU LOCKUP";
+    case ESP_RST_PWR_GLITCH: return "POWER GLITCH";
+    case ESP_RST_USB: return "USB";
+    default: return "OTHER";
+    }
+}
+#endif
+
+static const char *connection_phase(const nbl_status_t *status)
+{
+    switch (status->state) {
+    case NBL_WAIT_TIME: return "WAITING FOR CLOCK";
+    case NBL_CONNECTING: return "CONTACTING SERVER";
+    case NBL_LOGIN: return "NETBIRD LOGIN";
+    case NBL_SYNCED: return status->relay_up ? "RELAY ONLINE" : "WAITING FOR RELAY";
+    case NBL_RETRY_WAIT: return "NETBIRD RETRY";
+    case NBL_FATAL: return "NETBIRD ERROR";
+    default: return "STARTING NETBIRD";
+    }
+}
+
+void app_main(void)
+{
+    static netbird_settings_t settings = {
+        .management_url = CONFIG_ADV_MANAGEMENT_URL, .setup_key = CONFIG_ADV_SETUP_KEY,
+    };
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+    ESP_ERROR_CHECK_WITHOUT_ABORT(status_display_init());
+    esp_reset_reason_t reason = esp_reset_reason();
+    ESP_LOGI(TAG, "Boot, reset reason=%d (%s)", (int)reason, reset_name(reason));
+    status_display("LAST RESET", reset_name(reason));
+    vTaskDelay(pdMS_TO_TICKS(1600));
+#endif
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err != ESP_OK) {
+        display_error("NVS INIT ERROR", esp_err_to_name(nvs_err));
+        ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(nvs_err));
+        return;
+    }
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+#ifdef CONFIG_EXAMPLE_USE_OPENETH
+    ESP_ERROR_CHECK(example_connect());
+    ESP_LOGI(TAG, "QEMU Ethernet ready");
+#else
+    sd_settings_result_t files = load_sd_settings(&settings);
+    {
+        char line[64];
+        snprintf(line, sizeof(line), "0s BOOT: reset=%s", reset_name(reason));
+        sd_log(line);
+    }
+    if (files.identity == ESP_ERR_INVALID_SIZE || files.identity == ESP_ERR_INVALID_ARG) {
+        display_error("Invalid NBID.BIN", "Check card identity");
+        return;
+    }
+    if (files.wifi == ESP_ERR_INVALID_ARG) {
+        display_error("Invalid WIFI.TXT", "Check profile format");
+        return;
+    }
+    size_t profile = 0;
+    if (!settings.profile_count) {
+        if (strlen(CONFIG_ADV_WIFI_SSID) > 32 || strlen(CONFIG_ADV_WIFI_PASSWORD) > 64) {
+            display_error("Wi-Fi config error", "SSID/password length");
+            return;
+        }
+        strcpy(settings.profiles[0].ssid, CONFIG_ADV_WIFI_SSID);
+        strcpy(settings.profiles[0].password, CONFIG_ADV_WIFI_PASSWORD);
+        settings.profile_count = 1;
+    }
+    strlcpy(vnc_endpoint, settings.vnc_host, sizeof(vnc_endpoint));
+    strlcpy(ssh_target, settings.ssh_target, sizeof(ssh_target));
+    vnc_set_subpixel(settings.subpixel);
+    ssh_has_key = settings.has_ssh_key;
+    memcpy(ssh_key, settings.ssh_key, sizeof(ssh_key));
+    explicit_bzero(settings.ssh_key, sizeof(settings.ssh_key));
+    led_init();
+    onboard_input = keyboard_init() == ESP_OK;
+    int flags = fcntl(STDIN_FILENO, F_GETFL);
+    if (flags >= 0) fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+    if (!settings.management_url[0]) {
+        do {
+            prompt_line(files.url == ESP_ERR_INVALID_ARG ? "Fix URL (https://)" : "URL (https://...)", settings.management_url, sizeof(settings.management_url), true, false);
+        } while (!valid_management_url(settings.management_url));
+    }
+    // Without a setup key NetBird logs in with the stored identity; the key is asked for only
+    // when the server reports the peer as not registered (see the main loop).
+    if (!settings.setup_key[0] && files.key == ESP_ERR_INVALID_ARG) {
+        prompt_line("Invalid KEY.TXT", settings.setup_key, sizeof(settings.setup_key), false, true);
+    } else if (files.key == ESP_OK && !CONFIG_ADV_SETUP_KEY[0]) {
+        status_display("KEY.TXT loaded", "Starting Wi-Fi");
+        vTaskDelay(pdMS_TO_TICKS(700));
+    }
+    network = xEventGroupCreate();
+    ESP_ERROR_CHECK(network ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(esp_netif_create_default_wifi_sta() ? ESP_OK : ESP_ERR_NO_MEM);
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    init.nvs_enable = 0; // All Wi-Fi credentials come from SD, menuconfig or the keyboard.
+    ESP_ERROR_CHECK(esp_wifi_init(&init));
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, network_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, network_event, NULL));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    while (!settings.profiles[0].ssid[0]) { // no profile yet: choose a network from a scan
+        if (!onboard_input || !wifi_pick(&settings, &profile)) {
+            wifi_profile_t *manual = &settings.profiles[0];
+            prompt_line("Wi-Fi SSID", manual->ssid, sizeof(manual->ssid), true, false);
+            prompt_line("Wi-Fi password", manual->password, sizeof(manual->password), false, true);
+        }
+    }
+
+#endif
+    if (!valid_management_url(settings.management_url)) {
+        ESP_LOGW(TAG, "Configure the NetBird HTTPS management URL in menuconfig > RemoteBird");
+        return;
+    }
+    const nbl_config_t cfg = {
+        .management_url = settings.management_url,
+        .setup_key = settings.setup_key,
+        .hostname = "remotebird",
+        .fallback_private_key = settings.has_sd_identity ? settings.sd_identity : NULL,
+    };
+    bool started = false;
+    for (;;) {
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+        if (!(xEventGroupGetBits(network) & HAS_IP)) {
+            const wifi_profile_t *candidate = &settings.profiles[profile];
+            status_display3("CONNECTING WI-FI", candidate->ssid, onboard_input ? "W: scan networks" : "");
+            if (!wifi_running) {
+                wifi_config_t wifi = {0};
+                memcpy(wifi.sta.ssid, candidate->ssid, strlen(candidate->ssid));
+                memcpy(wifi.sta.password, candidate->password, strlen(candidate->password));
+                ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi));
+                ESP_ERROR_CHECK(esp_wifi_start());
+                wifi_running = true;
+            }
+            esp_err_t err = esp_wifi_connect();
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "Wi-Fi connect: %s", esp_err_to_name(err));
+            }
+            bool scanned = false;
+            for (int t = 0; t < 150 && !(xEventGroupGetBits(network) & HAS_IP); ++t) {
+                int key = onboard_input ? keyboard_read_char() : 0;
+                if (key == 'w' || key == 'W') {
+                    wifi_pick(&settings, &profile);
+                    scanned = true;
+                    break;
+                }
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
+            if (scanned) continue;
+            if (!(xEventGroupGetBits(network) & HAS_IP)) {
+                ESP_LOGW(TAG, "Waiting for Wi-Fi and DHCP");
+                if (settings.profile_count > 1) {
+                    ESP_ERROR_CHECK(esp_wifi_stop());
+                    xEventGroupClearBits(network, HAS_IP);
+                    wifi_running = false;
+                    profile = (profile + 1) % settings.profile_count;
+                }
+                continue;
+            }
+        }
+#endif
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+        static int64_t portal_checked_us;
+        if (xEventGroupGetBits(network) & CHECK_PORTAL) {
+            xEventGroupClearBits(network, CHECK_PORTAL);
+            portal_login(true);
+            portal_checked_us = esp_timer_get_time();
+        } else if (started && wifi_online() && esp_timer_get_time() - portal_checked_us > 60000000) {
+            nbl_status_t s = {0};
+            nbl_get_status(&s);
+            if (!s.relay_up) { // the portal session may have expired
+                portal_login(false);
+                portal_checked_us = esp_timer_get_time();
+            }
+        }
+#endif
+        if (!started) {
+            esp_err_t start_err = nbl_start(&cfg);
+            if (start_err != ESP_OK) {
+                display_error("NETBIRD START ERROR", esp_err_to_name(start_err));
+                ESP_LOGE(TAG, "NetBird start failed: %s", esp_err_to_name(start_err));
+                return;
+            }
+            started = true;
+        }
+        nbl_status_t status = {0};
+        nbl_get_status(&status);
+        if ((status.state == NBL_FATAL || status.state == NBL_RETRY_WAIT) && status.last_error[0]) {
+            display_error(status.state == NBL_FATAL ? "NETBIRD LOGIN ERROR" : "NETBIRD RETRY", status.last_error);
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+            if (status.state == NBL_FATAL && strstr(status.last_error, "not registered") && onboard_input &&
+                !settings.setup_key[0]) {
+                // NetBird starts only once: store the key on the card and restart with it.
+                vTaskDelay(pdMS_TO_TICKS(2500));
+                char key[64] = "";
+                if (!prompt_line("NetBird setup key", key, sizeof(key), true, true)) continue;
+                esp_err_t err = sd_write_setting("KEY.TXT", key);
+                explicit_bzero(key, sizeof(key));
+                status_display(err == ESP_OK ? "KEY.TXT SAVED" : "SD ERROR: use KEY.TXT", "Restarting");
+                vTaskDelay(pdMS_TO_TICKS(1500));
+                esp_restart();
+            }
+#endif
+        }
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+        else if (status.relay_up && onboard_input) {
+            status_display3("ONLINE   W:WI-FI", status.ip, "V:VNC S:SSH P:PEERS");
+        }
+#endif
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+        else if (onboard_input) // IP but no relay yet: the network can still be changed
+            status_display3(connection_phase(&status), settings.profiles[profile].ssid, "W: Wi-Fi networks");
+#endif
+        else status_display(connection_phase(&status), status.ip);
+        ESP_LOGI(TAG, "NetBird state=%d ip=%s relay=%d peers_up=%d free_heap=%u",
+                 (int)status.state, status.ip, (int)status.relay_up, (int)status.peers_up,
+                 (unsigned)esp_get_free_heap_size());
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+        if (onboard_input && wifi_online()) { // W always, the clients once the relay is up
+            if (status.relay_up && vnc_resume) {
+                open_viewer(true);
+                continue;
+            }
+            for (int poll = 0; poll < 50 && wifi_online(); ++poll) {
+                int key = keyboard_read_char();
+                if (key == 'w' || key == 'W') {
+                    wifi_pick(&settings, &profile);
+                    break;
+                }
+                if (!status.relay_up) {
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                    continue;
+                }
+                if (key == 'v' || key == 'V') {
+                    open_viewer(false);
+                    break;
+                }
+                if (key == 's' || key == 'S') {
+                    open_ssh(NULL);
+                    break;
+                }
+                if (key == 'p' || key == 'P') {
+                    peers_view();
+                    break;
+                }
+                vTaskDelay(pdMS_TO_TICKS(100));
+            }
+            continue;
+        }
+#endif
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+}

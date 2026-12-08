@@ -1,0 +1,220 @@
+#include "status_display.h"
+#include "term.h"
+#include "fonts.h"
+
+#include "ascii_font.h"
+#include <string.h>
+#include "driver/gpio.h"
+#include "esp_check.h"
+#include "esp_lcd_io_spi.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_vendor.h"
+
+static esp_lcd_panel_handle_t panel;
+static esp_lcd_panel_io_handle_t io;
+static const char *TAG = "status_lcd";
+enum { WIDTH = 240, HEIGHT = 135, BAND = 4 }; // everything is drawn in 4-row strips (1.9 KB buffer)
+
+static bool glyph_pixel(unsigned char ch, int x, int y)
+{
+    if (ch < 32 || ch > 126) ch = '?';
+    return (glyphs[ch - 32][x] & (1u << y)) != 0;
+}
+
+static uint16_t band[BAND][WIDTH];
+
+// Sends band rows 0..n-1 to LCD rows y..y+n-1 and waits, so that the buffer can be reused.
+static bool flush_band(int y, int n)
+{
+    if (esp_lcd_panel_draw_bitmap(panel, 0, y, WIDTH, y + n, band) != ESP_OK) return false;
+    return esp_lcd_panel_io_tx_param(io, 0, NULL, 0) == ESP_OK; // synchronous NOP drains the transfer
+}
+
+// One band row of large (2x) text: text line `line` row `gy` (0..15), white on black.
+static void big_text_row(uint16_t *dst, const char *text, int gy)
+{
+    for (int i = 0; text && text[i] && i < 19; ++i)
+        for (int x = 0; x < 10; ++x)
+            if (glyph_pixel(text[i], x / 2, gy / 2)) dst[6 + i * 12 + x] = 0xffff;
+}
+
+static void render(const char *heading, const char *detail, const char *hint)
+{
+    if (!panel) return;
+    const char *lines[] = {"REMOTEBIRD", heading, detail, hint};
+    for (int top = 0; top < HEIGHT; top += BAND) {
+        memset(band, 0, sizeof(band));
+        int n = top + BAND < HEIGHT ? BAND : HEIGHT - top;
+        for (int j = 0; j < n; ++j) { // text lines are 16 rows high, at y = 16, 48, 80, 112
+            int y = top + j, line = (y - 16) / 32, gy = (y - 16) % 32;
+            if (y >= 16 && gy < 16 && line < 4) big_text_row(band[j], lines[line], gy);
+        }
+        if (!flush_band(top, n)) return;
+    }
+}
+
+void status_display(const char *heading, const char *detail)
+{
+    render(heading, detail, "");
+}
+
+void status_display3(const char *heading, const char *detail, const char *hint)
+{
+    render(heading, detail, hint);
+}
+
+// One row of text cells in the given font (terminal, menus).
+void display_term_row(int row, const term_cell_t *cells, int ncols, int cursor_col, const font_t *font)
+{
+    int fw = font->width, fh = font->height;
+    if (!panel || row < 0 || (row + 1) * fh > HEIGHT) return;
+    if (ncols * fw > WIDTH) ncols = WIDTH / fw;
+    for (int y0 = 0; y0 < fh; y0 += BAND) { // the glyph rows in strips of BAND
+        int n = fh - y0 < BAND ? fh - y0 : BAND;
+        for (int i = 0; i < ncols; ++i) {
+            const term_cell_t *c = &cells[i];
+            uint16_t fg = c->fg, bg = c->bg;
+            if (!(c->attr & TERM_REVERSE) != !(i == cursor_col)) {
+                uint16_t t = fg;
+                fg = bg, bg = t;
+            }
+            fg = (uint16_t)(fg << 8 | fg >> 8), bg = (uint16_t)(bg << 8 | bg >> 8); // LCD byte order
+            for (int j = 0; j < n; ++j) {
+                int y = y0 + j;
+                uint16_t bits = font_row(font, c->ch, y);
+                if (y == fh - 1 && (c->attr & TERM_UNDERLINE)) bits = 0xffff;
+                if (c->attr & TERM_BOLD) bits |= bits >> 1; // fake bold
+                for (int x = 0; x < fw; ++x) band[j][i * fw + x] = (bits & (0x8000 >> x)) ? fg : bg;
+            }
+        }
+        for (int j = 0; j < n; ++j) // unused space right of the last column
+            for (int x = ncols * fw; x < WIDTH; ++x) band[j][x] = 0;
+        if (!flush_band(row * fh + y0, n)) return;
+    }
+}
+
+// Full-screen message in the small font: title (inverse), text wrapped at word boundaries,
+// hint on the last row.
+void display_message(const char *title, const char *text, const char *hint)
+{
+    display_text_line(0, title, true);
+    display_text_line(1, "", false);
+    int row = 2;
+    const char *p = text ? text : "";
+    while (row < 14) {
+        while (*p == ' ') ++p;
+        size_t n = strlen(p);
+        if (n > TERM_COLS) { // break at the last space that fits, else hard
+            n = TERM_COLS;
+            for (size_t i = TERM_COLS; i > 0; --i)
+                if (p[i] == ' ') {
+                    n = i;
+                    break;
+                }
+        }
+        char line[TERM_COLS + 1];
+        memcpy(line, p, n);
+        line[n] = 0;
+        display_text_line(row++, line, false);
+        p += n;
+    }
+    display_text_line(14, "", false);
+    display_text_line(15, hint ? hint : "", false);
+    display_term_clear_bottom(TERM_ROWS * 8);
+}
+
+// Clears the screen from y0 to the bottom (below the last text row).
+void display_term_clear_bottom(int y0)
+{
+    if (!panel || y0 >= HEIGHT) return;
+    memset(band, 0, sizeof(band));
+    for (int y = y0; y < HEIGHT; y += BAND) {
+        int end = y + BAND < HEIGHT ? y + BAND : HEIGHT;
+        if (esp_lcd_panel_draw_bitmap(panel, 0, y, WIDTH, end, band) == ESP_OK)
+            esp_lcd_panel_io_tx_param(io, 0, NULL, 0);
+    }
+}
+
+// A row of plain text (menus, lists).
+void display_text_line(int row, const char *text, bool inverse)
+{
+    term_cell_t cells[TERM_COLS];
+    bool end = false;
+    for (int i = 0; i < TERM_COLS; ++i) {
+        char ch = end ? ' ' : text[i];
+        if (!ch) end = true, ch = ' ';
+        if (ch < 32 || ch > 126) ch = '?';
+        cells[i] = (term_cell_t){(uint8_t)ch, inverse ? TERM_REVERSE : 0, 0xd69a, 0x0000};
+    }
+    display_term_row(row, cells, TERM_COLS, -1, &font_5x8);
+}
+
+void display_error(const char *heading, const char *message)
+{
+    char first[20], second[20];
+    size_t n = strnlen(message, 19);
+    memcpy(first, message, n);
+    first[n] = 0;
+    strlcpy(second, message + n, sizeof(second));
+    render(heading, first, second);
+}
+
+void display_field(const char *label, const char *value, bool secret, const char *hint)
+{
+    size_t length = strlen(value);
+    size_t count = length < 18 ? length : 18;
+    char visible[20];
+    if (secret) memset(visible, '*', count);
+    else memcpy(visible, value + length - count, count);
+    visible[count] = '_';
+    visible[count + 1] = 0;
+    render(label, visible, hint);
+}
+
+esp_err_t status_display_init(void)
+{
+    const spi_bus_config_t bus = {
+        .mosi_io_num = 35, .miso_io_num = -1, .sclk_io_num = 36,
+        .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = 4096, // VNC blocks are up to 2 KB
+    };
+    ESP_RETURN_ON_ERROR(spi_bus_initialize(SPI3_HOST, &bus, SPI_DMA_CH_AUTO), TAG, "SPI");
+    const esp_lcd_panel_io_spi_config_t cfg = {
+        .cs_gpio_num = 37, .dc_gpio_num = 34, .pclk_hz = 40000000,
+        .trans_queue_depth = 1, .lcd_cmd_bits = 8, .lcd_param_bits = 8,
+    };
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi(SPI3_HOST, &cfg, &io), TAG, "SPI LCD");
+    const esp_lcd_panel_dev_config_t dev = {.reset_gpio_num = 33, .bits_per_pixel = 16};
+    esp_lcd_panel_handle_t p;
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_st7789(io, &dev, &p), TAG, "ST7789");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(p), TAG, "reset");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_init(p), TAG, "init");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_swap_xy(p, true), TAG, "orientation");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_mirror(p, true, false), TAG, "orientation");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_set_gap(p, 40, 53), TAG, "offset");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_invert_color(p, true), TAG, "invert");
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(p, true), TAG, "display on");
+    ESP_RETURN_ON_ERROR(gpio_set_direction(GPIO_NUM_38, GPIO_MODE_OUTPUT), TAG, "backlight");
+    ESP_RETURN_ON_ERROR(gpio_set_level(GPIO_NUM_38, 1), TAG, "backlight");
+    panel = p;
+    return ESP_OK;
+}
+
+// Short text in a black strip at the top of the screen (white, 2x font).
+void display_label(const char *text)
+{
+    if (!panel) return;
+    for (int top = 0; top < 16; top += BAND) {
+        memset(band, 0, sizeof(band));
+        for (int j = 0; j < BAND; ++j) big_text_row(band[j], text, top + j);
+        if (!flush_band(top, BAND)) return;
+    }
+}
+
+void display_rect(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pixels)
+{
+    if (!panel || !w || !h || x + w > WIDTH || y + h > HEIGHT) return;
+    // esp_lcd splits the transfer into DMA-sized chunks.
+    if (esp_lcd_panel_draw_bitmap(panel, x, y, x + w, y + h, pixels) == ESP_OK)
+        esp_lcd_panel_io_tx_param(io, 0, NULL, 0); // wait before the buffer changes
+}

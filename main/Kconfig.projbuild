@@ -1,0 +1,20 @@
+menu "RemoteBird"
+# WireGuard owns its raw lwIP netif->state. Give esp_netif a separate
+# client-data slot for its link/status callbacks on ESP-IDF 6.2.
+config ADV_WG_SEPARATE_NETIF_STATE
+    bool
+    default y
+    select ESP_NETIF_BRIDGE_EN
+config ADV_WIFI_SSID
+    string "Wi-Fi SSID"
+    default ""
+config ADV_WIFI_PASSWORD
+    string "Wi-Fi password"
+    default ""
+config ADV_MANAGEMENT_URL
+    string "NetBird HTTPS management URL"
+    default ""
+config ADV_SETUP_KEY
+    string "NetBird setup key for initial registration"
+    default ""
+endmenu

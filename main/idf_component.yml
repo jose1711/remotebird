@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=5.4.1"
+  netbird_lite:
+    path: ../components/netbird_lite
