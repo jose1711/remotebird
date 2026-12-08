@@ -32,12 +32,17 @@ static bool flush_band(int y, int n)
 }
 
 // One band row of large (2x) text: text line `line` row `gy` (0..15), white on black.
-static void big_text_row(uint16_t *dst, const char *text, int gy)
+// cursor >= 0 draws that cell inverted (block cursor of an input field).
+static void big_text_row(uint16_t *dst, const char *text, int gy, int cursor)
 {
+    if (cursor >= 0 && cursor < 19)
+        for (int x = -1; x < 11; ++x) dst[6 + cursor * 12 + x] = 0xffff;
     for (int i = 0; text && text[i] && i < 19; ++i)
         for (int x = 0; x < 10; ++x)
-            if (glyph_pixel(text[i], x / 2, gy / 2)) dst[6 + i * 12 + x] = 0xffff;
+            if (glyph_pixel(text[i], x / 2, gy / 2)) dst[6 + i * 12 + x] = i == cursor ? 0 : 0xffff;
 }
+
+static int field_cursor = -1; // cursor column of the detail line while an input field is shown
 
 static void render(const char *heading, const char *detail, const char *hint)
 {
@@ -48,7 +53,7 @@ static void render(const char *heading, const char *detail, const char *hint)
         int n = top + BAND < HEIGHT ? BAND : HEIGHT - top;
         for (int j = 0; j < n; ++j) { // text lines are 16 rows high, at y = 16, 48, 80, 112
             int y = top + j, line = (y - 16) / 32, gy = (y - 16) % 32;
-            if (y >= 16 && gy < 16 && line < 4) big_text_row(band[j], lines[line], gy);
+            if (y >= 16 && gy < 16 && line < 4) big_text_row(band[j], lines[line], gy, line == 2 ? field_cursor : -1);
         }
         if (!flush_band(top, n)) return;
     }
@@ -160,16 +165,24 @@ void display_error(const char *heading, const char *message)
     render(heading, first, second);
 }
 
-void display_field(const char *label, const char *value, bool secret, const char *hint)
+void display_field(const char *label, const char *value, size_t cursor, bool secret, const char *hint)
 {
+    enum { W = 19 }; // cells on a line
     size_t length = strlen(value);
-    size_t count = length < 18 ? length : 18;
-    char visible[20];
+    if (cursor > length) cursor = length;
+    // The window moves only when the cursor leaves it, and stays filled when text is deleted.
+    static size_t start;
+    if (cursor < start) start = cursor;
+    if (cursor >= start + W) start = cursor - W + 1;
+    if (start && length + 1 - start < W) start = length + 1 > W ? length + 1 - W : 0;
+    size_t count = length - start < W ? length - start : W;
+    char visible[W + 1];
     if (secret) memset(visible, '*', count);
-    else memcpy(visible, value + length - count, count);
-    visible[count] = '_';
-    visible[count + 1] = 0;
+    else memcpy(visible, value + start, count);
+    visible[count] = 0;
+    field_cursor = (int)(cursor - start);
     render(label, visible, hint);
+    field_cursor = -1;
 }
 
 esp_err_t status_display_init(void)
@@ -206,7 +219,7 @@ void display_label(const char *text)
     if (!panel) return;
     for (int top = 0; top < 16; top += BAND) {
         memset(band, 0, sizeof(band));
-        for (int j = 0; j < BAND; ++j) big_text_row(band[j], text, top + j);
+        for (int j = 0; j < BAND; ++j) big_text_row(band[j], text, top + j, -1);
         if (!flush_band(top, BAND)) return;
     }
 }

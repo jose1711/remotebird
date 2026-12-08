@@ -51,6 +51,44 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id, void *da
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
 static bool onboard_input;
 
+// One byte from the USB console within timeout_ms, or -1.
+static int console_byte(int timeout_ms)
+{
+    unsigned char byte;
+    int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    for (;;) {
+        if (read(STDIN_FILENO, &byte, 1) == 1) return byte;
+        if (esp_timer_get_time() >= deadline) return -1;
+        vTaskDelay(1); // one tick (10 ms at 100 Hz); pdMS_TO_TICKS(5) would be 0
+    }
+}
+
+// A key from the USB console: ANSI sequences of arrows, Home, End and Delete become key codes;
+// a lone ESC (nothing follows within 50 ms) is Esc. 0 = nothing or an unknown sequence.
+static int console_key(void)
+{
+    int b = console_byte(0);
+    if (b != 0x1b) return b < 0 ? 0 : b;
+    int c = console_byte(50);
+    if (c != '[' && c != 'O') return c < 0 ? KEY_ESC : 0;
+    int d = console_byte(50);
+    int e = d;
+    while ((e >= '0' && e <= '9') || e == ';') e = console_byte(50); // parameters (e.g. ESC [ 1 ; 5 D)
+    switch (e) {
+    case 'A': return KEY_UP;
+    case 'B': return KEY_DOWN;
+    case 'C': return KEY_RIGHT;
+    case 'D': return KEY_LEFT;
+    case 'H': return KEY_HOME;
+    case 'F': return KEY_END;
+    case '~': // ESC [ n ~ : 1/7 Home, 4/8 End, 3 Delete
+        if (d == '1' || d == '7') return KEY_HOME;
+        if (d == '4' || d == '8') return KEY_END;
+        if (d == '3') return KEY_DELETE;
+    }
+    return 0;
+}
+
 // Edits `out` in a working copy: Enter stores it and returns true; Esc (Fn+`) or the G0 button
 // keep the previous value and return false.
 static bool prompt_line(const char *label, char *out, size_t capacity, bool required, bool secret)
@@ -61,19 +99,18 @@ static bool prompt_line(const char *label, char *out, size_t capacity, bool requ
     char work[130];
     if (capacity > sizeof(work)) capacity = sizeof(work);
     strlcpy(work, out, capacity);
-    size_t used = strlen(work);
+    size_t used = strlen(work), pos = used; // pos: cursor (insertion point)
     printf("%s: ", label);
     fflush(stdout);
-    display_field(label, work, masked, hint);
+    display_field(label, work, pos, masked, hint);
     for (;;) {
         int key = onboard_input ? keyboard_read_char() & ~KEY_REPEAT : 0;
         if (!key) {
-            unsigned char byte;
-            if (read(STDIN_FILENO, &byte, 1) != 1) {
+            key = console_key();
+            if (!key) {
                 vTaskDelay(pdMS_TO_TICKS(15));
                 continue;
             }
-            key = byte;
         }
         int code = key & KEY_CODE_MASK;
         if (code == KEY_ESC || code == KEY_BACK) {
@@ -88,28 +125,42 @@ static bool prompt_line(const char *label, char *out, size_t capacity, bool requ
                 puts("");
                 return true;
             }
-            display_field(label, work, masked, "Value required");
+            display_field(label, work, pos, masked, "Value required");
             continue;
         }
         if (key == '\t' && secret) {
             masked = !masked;
             hint = masked ? "Tab show Enter Esc" : "Tab hide Enter Esc";
-            display_field(label, work, masked, hint);
+            display_field(label, work, pos, masked, hint);
             continue;
         }
-        if (key == '\b' || key == 127) {
-            if (used) --used;
+        if (code == KEY_LEFT || code == KEY_RIGHT || code == KEY_UP || code == KEY_DOWN || code == KEY_HOME ||
+            code == KEY_END) { // Fn+, Fn+/ move by a character, Fn+; Fn+. to the start / end
+            if (code == KEY_LEFT && pos) --pos;
+            else if (code == KEY_RIGHT && pos < used) ++pos;
+            else if (code == KEY_UP || code == KEY_HOME) pos = 0;
+            else if (code == KEY_DOWN || code == KEY_END) pos = used;
+        } else if (key == '\b' || key == 127) { // Del: the character before the cursor
+            if (!pos) continue;
+            memmove(work + pos - 1, work + pos, used - pos + 1);
+            --pos, --used;
+        } else if (code == KEY_DELETE) { // Fn+Del: the character under the cursor
+            if (pos == used) continue;
+            memmove(work + pos, work + pos + 1, used - pos);
+            --used;
         } else if (key >= 32 && key < 127) {
             if (used >= capacity - 1) {
-                display_field(label, work, masked, "Full / Del to edit");
+                display_field(label, work, pos, masked, "Full / Del to edit");
                 continue;
             }
-            work[used++] = (char)key;
+            memmove(work + pos + 1, work + pos, used - pos + 1);
+            work[pos++] = (char)key;
+            ++used;
         } else {
             continue;
         }
         work[used] = 0;
-        display_field(label, work, masked, hint);
+        display_field(label, work, pos, masked, hint);
     }
 }
 #endif

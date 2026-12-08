@@ -131,7 +131,7 @@ static bool read_packet(ssh_t *s, int timeout_ms)
     uint8_t *b = s->pkt;
     if (!read_raw(s, b, 4, timeout_ms)) return false;
     uint32_t len = s->enc_in ? sshcp_length(s->key_in, s->seq_in, b) : (uint32_t)b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3];
-    if (len < 5 || len + 4 + 16 > PKT_CAP) return fail(s, "Bad packet length");
+    if (len < 5 || len > PKT_CAP - 4 - 16) return fail(s, "Bad packet length"); // no 32-bit overflow
     if (!read_raw(s, b + 4, len + (s->enc_in ? 16 : 0), 10000)) return false;
     if (s->enc_in && sshcp_open(s->key_in, s->seq_in, b, 4 + len, b + 4 + len)) return fail(s, "Packet MAC error");
     s->seq_in++;
@@ -311,6 +311,7 @@ static bool key_exchange(ssh_t *s)
     if (!s->i_s) { fail(s, "No memory"); goto out; }
     memcpy(s->i_s, s->payload, s->payload_len);
     s->i_s_len = s->payload_len;
+    if (s->i_s_len < 17 + 10 * 4 + 5) { fail(s, "Bad KEXINIT"); goto out; } // cookie, 10 lists, flags
     {
         rd_t r = {s->i_s + 17, s->i_s_len - 17, false};
         size_t n[10];

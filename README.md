@@ -6,7 +6,25 @@ RemoteBird turns the Cardputer ADV (ESP32-S3, 240×135 display, built-in keyboar
 remote-access terminal. The device joins your NetBird network as a regular peer and can open VNC
 desktops and SSH shells on other peers, with no port forwarding or public IP.
 
+> **Cardputer ADV only.** The keyboard driver is written for the ADV's TCA8418 controller; the original
+> Cardputer has a different keyboard and is not supported.
+
+> **AI-generated.** The entire code base, documentation included, was written by AI coding agents
+> (OpenAI Codex, then Anthropic Claude Code), driven by several dozen prompts from the author and debugged
+> on a real Cardputer ADV. Review it accordingly before trusting it with your network.
+
 > RemoteBird is an independent project. It is not affiliated with or endorsed by NetBird GmbH or M5Stack.
+
+| | |
+|---|---|
+| ![VNC at 1:1](docs/vnc_1x1.png) | ![VNC at 2:1 with zoom frame and minimap](docs/vnc_2x1.png) |
+| VNC at 1:1 | VNC at 2:1: the yellow frame is the next 1:1 view, the minimap shows where the content is |
+| ![SSH terminal](docs/ssh.png) | ![Peer list](docs/peers.png) |
+| SSH terminal (7×13 font) | Peer list with tunnel state |
+| ![Main screen](docs/main.png) | ![Input field](docs/field.png) |
+| Main screen | Input field with a cursor |
+
+The screenshots are rendered on a PC by the firmware's own drawing code (`tools/screenshots/make.sh`), with made-up data.
 
 ## Features
 
@@ -27,7 +45,7 @@ desktops and SSH shells on other peers, with no port forwarding or public IP.
 
 ## Requirements
 
-- M5Stack Cardputer ADV with [M5Launcher](https://github.com/bmorcelli/Launcher) and an SD card.
+- M5Stack **Cardputer ADV** (not the original Cardputer) with [M5Launcher](https://github.com/bmorcelli/Launcher) and an SD card.
 - A NetBird network (cloud or self-hosted) and a setup key.
 - ESP-IDF 6.2 to build. Tested with the VNC servers x11vnc and TigerVNC (Xvnc), and with OpenSSH.
 
@@ -87,6 +105,10 @@ Passwords, keys and the setup key are stored in plain text: keep the card safe.
 The side button **G0** means *back* everywhere: it closes VNC and SSH, leaves lists and menus and
 cancels an input field (the old value stays). **Esc** (Fn+`) does the same. Error screens show the
 whole message; **Enter** retries or edits the settings, **Esc/G0** goes back.
+
+**Input fields** (addresses, passwords, SSH target) have a block cursor: Fn+, and Fn+/ move it,
+Fn+; and Fn+. jump to the start and the end, Del deletes before the cursor and Fn+Del under it.
+Tab shows or hides a password.
 
 The Fn layer is the same in all modes: Fn+; . , / are arrows, Fn+` is Esc, Fn+Del is Delete,
 Fn+1 … Fn+0, Fn+-, Fn+= are F1 … F12.

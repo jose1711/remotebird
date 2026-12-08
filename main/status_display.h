@@ -1,12 +1,14 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 
 esp_err_t status_display_init(void);
 void status_display(const char *heading, const char *detail);
-void display_field(const char *label, const char *value, bool secret, const char *hint);
+// Input field with a block cursor at `cursor` (0..strlen(value)).
+void display_field(const char *label, const char *value, size_t cursor, bool secret, const char *hint);
 void display_error(const char *heading, const char *message);
 
 void status_display3(const char *heading, const char *detail, const char *hint);

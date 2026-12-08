@@ -1,0 +1,73 @@
+// Renders device screens with the real drawing code into PPM files (fake data only).
+#include <stdio.h>
+#include <string.h>
+#include "status_display.h"
+#include "term.h"
+static uint16_t fb[135][240];
+esp_err_t esp_lcd_panel_draw_bitmap(esp_lcd_panel_handle_t p, int x0, int y0, int x1, int y1, const void *px)
+{
+    const uint16_t *s = px;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) fb[y][x] = *s++;
+    return 0;
+}
+static void save(const char *name)
+{
+    FILE *f = fopen(name, "wb");
+    fprintf(f, "P6 240 135 255\n");
+    for (int y = 0; y < 135; ++y)
+        for (int x = 0; x < 240; ++x) {
+            uint16_t v = fb[y][x];
+            v = (uint16_t)(v << 8 | v >> 8); // LCD byte order
+            unsigned char p[3] = {(v >> 11) << 3, ((v >> 5) & 63) << 2, (v & 31) << 3};
+            fwrite(p, 1, 3, f);
+        }
+    fclose(f);
+}
+static void term_draw(void *ctx, int row, const term_cell_t *cells, int cursor)
+{
+    display_term_row(row, cells, 34, cursor, &font_7x13);
+}
+int main(void)
+{
+    status_display_init();
+    status_display3("ONLINE   W:WI-FI", "100.92.14.7", "V:VNC S:SSH P:PEERS");
+    save("main.ppm");
+    display_field("SSH user@IP[:port]", "alice@100.92.31.5", 5, false, "Enter OK  Esc back");
+    save("field.ppm");
+    status_display3("WI-FI PORTAL", "Portal", "hotspot.example.net");
+    save("portal.ppm");
+
+    const char *peers[][3] = {{"*", "workstation", "100.92.31.5"}, {"*", "nas", "100.92.8.20"},
+                              {" ", "laptop", "100.92.77.3"},      {"*", "raspberrypi", "100.92.4.11"},
+                              {" ", "build-server", "100.92.50.2"}};
+    display_text_line(0, "PEERS 5 of 5, 3 up", true);
+    for (int i = 0; i < 12; ++i) {
+        char line[48] = "";
+        if (i < 5) snprintf(line, sizeof(line), "%s %-20s %s", peers[i][0], peers[i][1], peers[i][2]);
+        display_text_line(1 + i, line, i == 0);
+    }
+    display_text_line(13, "", false);
+    display_text_line(14, "workstation.netbird.cloud", false);
+    display_text_line(15, "tunnel up  V:VNC S:SSH Esc", false);
+    display_term_clear_bottom(128);
+    save("peers.ppm");
+
+    term_t *t = term_new(term_draw, NULL);
+    term_resize(t, 34, 10);
+    const char *text =
+        "\033[1;32malice@workstation\033[0m:\033[1;34m~\033[0m$ uptime\r\n"
+        " 14:02:11 up 12 days,  3:41\r\n"
+        "\033[1;32malice@workstation\033[0m:\033[1;34m~\033[0m$ ls\r\n"
+        "\033[1;34mDocuments\033[0m  \033[1;34mprojects\033[0m  notes.txt\r\n"
+        "\033[1;32mbackup.sh\033[0m  \033[1;31mlogs.tar.gz\033[0m\r\n"
+        "\033[1;32malice@workstation\033[0m:\033[1;34m~\033[0m$ df -h /\r\n"
+        "Filesystem  Size  Used Avail Use%\r\n"
+        "/dev/nvme0  468G  211G  234G  48%\r\n"
+        "\033[1;32malice@workstation\033[0m:\033[1;34m~\033[0m$ ";
+    term_write(t, (const uint8_t *)text, strlen(text));
+    term_flush(t);
+    display_term_clear_bottom(130);
+    save("ssh.ppm");
+    return 0;
+}
