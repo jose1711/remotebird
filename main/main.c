@@ -284,9 +284,9 @@ static void portal_save(void *ctx, const char *html)
 static void portal_login(bool save_page)
 {
     portal_io_t io = {.progress = portal_progress, .save_page = save_page ? portal_save : NULL};
-    char detail[64];
+    char detail[96];
     portal_result_t r = portal_check(&io, detail, sizeof(detail));
-    char line[96];
+    char line[140];
     snprintf(line, sizeof(line), "%s%s%s", portal_result_name(r), detail[0] ? ": " : "", detail);
     ESP_LOGI(TAG, "portal check: %s", line);
     if (r == PORTAL_OPEN) return;

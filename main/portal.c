@@ -10,6 +10,9 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#ifdef ESP_PLATFORM
+#include "esp_tls.h"
+#endif
 
 #define PROBE_DEFAULT "http://connectivitycheck.gstatic.com/generate_204"
 enum { URL_MAX = 512, POST_MAX = 1024, RESP_MAX = 16384, MAX_STEPS = 10, MAX_ACTIONS = 8 };
@@ -379,16 +382,97 @@ static void cookie_store(ctx_t *c, const char *line, size_t len)
     c->cookie[slot][n] = 0;
 }
 
-static const char *fetch(ctx_t *c, const request_t *rq)
+// A plain TCP socket or, for https://, an esp-tls session. The certificate is not verified: a
+// captive portal is reached before the clock is set and with no way to know who to trust, and
+// only the portal page is fetched over it.
+typedef struct {
+    int fd;
+    void *tls; // esp_tls_t *
+} conn_t;
+
+static const char *conn_open(conn_t *k, bool https, const char *host, const char *port, int timeout_s)
+{
+    k->fd = -1;
+    k->tls = NULL;
+    if (https) {
+#ifdef ESP_PLATFORM
+        esp_tls_t *t = esp_tls_init();
+        esp_tls_cfg_t cfg = {.timeout_ms = timeout_s * 1000};
+        if (!t) return "No memory for TLS";
+        if (esp_tls_conn_new_sync(host, strlen(host), atoi(port), &cfg, t) != 1) {
+            esp_tls_conn_destroy(t);
+            return "TLS connect failed";
+        }
+        k->tls = t;
+        esp_tls_get_conn_sockfd(t, &k->fd);
+#else
+        return "HTTPS portal (unsupported)";
+#endif
+    } else {
+        struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *ai = NULL;
+        if (getaddrinfo(host, port, &hints, &ai) || !ai) return "DNS failed";
+        k->fd = socket(ai->ai_family, ai->ai_socktype, 0);
+        if (k->fd < 0) {
+            freeaddrinfo(ai);
+            return "No socket";
+        }
+        struct timeval tv = {.tv_sec = timeout_s};
+        setsockopt(k->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(k->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        int r = connect(k->fd, ai->ai_addr, ai->ai_addrlen);
+        freeaddrinfo(ai);
+        if (r) {
+            close(k->fd);
+            return "HTTP connect failed";
+        }
+        return NULL;
+    }
+    struct timeval tv = {.tv_sec = timeout_s};
+    if (k->fd >= 0) {
+        setsockopt(k->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(k->fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    }
+    return NULL;
+}
+
+static int conn_send(conn_t *k, const char *b, int n)
+{
+#ifdef ESP_PLATFORM
+    if (k->tls) return esp_tls_conn_write(k->tls, b, n);
+#endif
+    return send(k->fd, b, n, 0);
+}
+
+static int conn_recv(conn_t *k, char *b, int n)
+{
+#ifdef ESP_PLATFORM
+    if (k->tls) return esp_tls_conn_read(k->tls, b, n);
+#endif
+    return recv(k->fd, b, n, 0);
+}
+
+static void conn_close(conn_t *k)
+{
+#ifdef ESP_PLATFORM
+    if (k->tls) {
+        esp_tls_conn_destroy(k->tls);
+        return;
+    }
+#endif
+    close(k->fd);
+}
+
+static const char *fetch(ctx_t *c, const request_t *rq, int timeout_s)
 {
     c->status = 0;
     c->location[0] = 0;
     c->body = "";
-    if (!strncasecmp(rq->url, "https://", 8)) return "HTTPS portal (unsupported)";
-    if (strncasecmp(rq->url, "http://", 7)) return "Bad portal URL";
-    const char *hp = rq->url + 7;
+    bool https = !strncasecmp(rq->url, "https://", 8);
+    if (!https && strncasecmp(rq->url, "http://", 7)) return "Bad portal URL";
+    const char *hp = rq->url + (https ? 8 : 7);
     size_t hl = strcspn(hp, "/?#");
     char host[128], port[8] = "80";
+    if (https) strcpy(port, "443");
     if (!hl || hl >= sizeof(host)) return "Bad portal URL";
     memcpy(host, hp, hl);
     host[hl] = 0;
@@ -400,22 +484,9 @@ static const char *fetch(ctx_t *c, const request_t *rq)
     const char *path = hp + hl;
     size_t path_len = strcspn(path, "#");
 
-    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *ai = NULL;
-    if (getaddrinfo(host, port, &hints, &ai) || !ai) return "DNS failed";
-    int fd = socket(ai->ai_family, ai->ai_socktype, 0);
-    if (fd < 0) {
-        freeaddrinfo(ai);
-        return "No socket";
-    }
-    struct timeval tv = {.tv_sec = 6};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    int r = connect(fd, ai->ai_addr, ai->ai_addrlen);
-    freeaddrinfo(ai);
-    if (r) {
-        close(fd);
-        return "HTTP connect failed";
-    }
+    conn_t k;
+    const char *oerr = conn_open(&k, https, host, port, timeout_s);
+    if (oerr) return oerr;
     char *b = c->buf;
     int n = snprintf(b, RESP_MAX,
                      "%s %s%.*s HTTP/1.0\r\nHost: %.*s\r\n"
@@ -435,22 +506,22 @@ static const char *fetch(ctx_t *c, const request_t *rq)
     n += snprintf(b + n, RESP_MAX - n, "\r\n%s", rq->is_post ? rq->post : "");
     bool sent = n < RESP_MAX;
     for (int off = 0; sent && off < n;) {
-        int w = send(fd, b + off, n - off, 0);
+        int w = conn_send(&k, b + off, n - off);
         if (w <= 0) sent = false;
         else off += w;
     }
     if (!sent) {
-        close(fd);
+        conn_close(&k);
         return "HTTP send failed";
     }
     size_t len = 0;
     for (;;) {
-        int got = recv(fd, b + len, RESP_MAX - 1 - len, 0);
+        int got = conn_recv(&k, b + len, RESP_MAX - 1 - len);
         if (got <= 0) break;
         len += got;
         if (len >= RESP_MAX - 1) break; // the beginning of a long page is enough
     }
-    close(fd);
+    conn_close(&k);
     b[len] = 0;
     if (len < 12 || strncmp(b, "HTTP/1.", 7)) return len ? "Not HTTP" : "No HTTP response";
     c->status = atoi(b + 9);
@@ -522,20 +593,39 @@ portal_result_t portal_check(const portal_io_t *io, char *detail, size_t detail_
     uint32_t done[MAX_ACTIONS];
     int actions = 0;
     bool portal = false, saved = false, clicked = false, has_pending = false;
+    int failures = 0;
+    char failure[96] = "";
     set_probe(rq, probe);
     for (int step = 0;; ++step) {
         if (step == MAX_STEPS) {
-            snprintf(detail, detail_size, "Portal did not let us in");
+            snprintf(detail, detail_size, "%s", failure[0] ? failure : "Portal did not let us in");
             break;
         }
         bool at_probe = !rq->is_post && !strcmp(rq->url, probe);
         if (at_probe) clicked = false;
         if (io->progress) io->progress(io->ctx, at_probe ? (portal ? "Checking access" : "Checking internet") : "Portal", rq->url);
-        const char *err = fetch(c, rq);
-        if (err) {
-            if (at_probe && !portal) result = PORTAL_NO_NET;
-            snprintf(detail, detail_size, "%s", err);
+        // A portal may take long to answer a login (it authorizes the client first).
+        const char *err = fetch(c, rq, at_probe ? 6 : 15);
+        if (err && at_probe) {
+            if (!portal) result = PORTAL_NO_NET;
+            snprintf(detail, detail_size, "%s", failure[0] ? failure : err);
             break;
+        }
+        if (err) { // the login may have worked anyway: check the access, and try the request once more
+            const char *host = strstr(rq->url, "://");
+            host = host ? host + 3 : rq->url;
+            snprintf(failure, sizeof(failure), "%s (%.*s)", err, (int)strcspn(host, "?#"), host);
+            if (++failures > 2) {
+                snprintf(detail, detail_size, "%s", failure);
+                break;
+            }
+            if (failures == 1) {
+                uint32_t h = request_hash(rq);
+                for (int i = 0; i < actions; ++i)
+                    if (done[i] == h) done[i--] = done[--actions];
+            }
+            set_probe(rq, probe);
+            continue;
         }
         if (at_probe && (c->status == 204 || (c->status == 200 && !*c->body))) {
             result = portal ? PORTAL_LOGGED_IN : PORTAL_OPEN;
@@ -582,7 +672,8 @@ portal_result_t portal_check(const portal_io_t *io, char *detail, size_t detail_
             set_probe(rq, probe);
             continue;
         }
-        snprintf(detail, detail_size, actions ? "Portal did not let us in" : "No form or link (HTTP %d)", c->status);
+        if (failure[0]) snprintf(detail, detail_size, "%s", failure);
+        else snprintf(detail, detail_size, actions ? "Portal did not let us in" : "No form or link (HTTP %d)", c->status);
         break;
     }
     free(c->buf);
