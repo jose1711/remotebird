@@ -1,3 +1,4 @@
+#include <stdarg.h>
 #include <stdbool.h>
 #include <string.h>
 #include <stdio.h>
@@ -179,6 +180,43 @@ static char vnc_password_for[64]; // the endpoint the password belongs to
 static char vnc_direct_ack[64];  // the direct (unencrypted) endpoint that the user accepted
 static bool vnc_password_known, vnc_resume;
 
+// The latest warnings, errors and session events for the home screen, newest last.
+enum { RECENT_LINES = 5, RECENT_LEN = 35 };
+static char recent[RECENT_LINES][RECENT_LEN];
+static portMUX_TYPE recent_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void recent_add(const char *text)
+{
+    char line[RECENT_LEN];
+    size_t n = strcspn(text, "\r\n\033");
+    if (n >= sizeof(line)) n = sizeof(line) - 1;
+    memcpy(line, text, n);
+    line[n] = 0;
+    portENTER_CRITICAL(&recent_lock);
+    if (n && strcmp(recent[RECENT_LINES - 1], line)) { // a repeated line is shown once
+        memmove(recent[0], recent[1], sizeof(recent) - sizeof(recent[0]));
+        memcpy(recent[RECENT_LINES - 1], line, n + 1);
+    }
+    portEXIT_CRITICAL(&recent_lock);
+}
+
+// Log output hook: keeps the text of "W (1234) tag: text" and "E ..." lines, then prints as usual.
+static int log_hook(const char *fmt, va_list args)
+{
+    va_list copy;
+    va_copy(copy, args);
+    char buf[96];
+    vsnprintf(buf, sizeof(buf), fmt, copy);
+    va_end(copy);
+    const char *p = buf;
+    if (*p == '\033' && strchr(p, 'm')) p = strchr(p, 'm') + 1; // colour code
+    if ((p[0] == 'W' || p[0] == 'E') && p[1] == ' ' && p[2] == '(') {
+        const char *close = strstr(p, ") ");
+        if (close) recent_add(close + 2);
+    }
+    return vprintf(fmt, args);
+}
+
 // One line in LOG.TXT with uptime, Wi-Fi/relay state and memory.
 static void log_event(const char *what, const char *detail)
 {
@@ -191,6 +229,9 @@ static void log_event(const char *what, const char *detail)
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
              (unsigned)esp_get_minimum_free_heap_size());
     sd_log(line);
+    char brief[RECENT_LEN + 8];
+    snprintf(brief, sizeof(brief), "%s: %s", what, detail);
+    recent_add(brief);
 }
 
 static bool stop_requested(void)
@@ -208,10 +249,21 @@ static void wifi_address(char *out, size_t size)
         snprintf(out, size, IPSTR, IP2STR(&info.ip));
 }
 
-// "LAN 192.168.1.50": 19 characters at most, the width of the big text.
-static void address_line(char *out, size_t size, const char *label, const char *ip)
+static const char *connection_phase(const nbl_status_t *status);
+
+// Home screen: where the device is, which keys work and what went wrong lately.
+static void home_screen(const nbl_status_t *status, const char *ssid)
 {
-    snprintf(out, size, "%s%s", label, ip[0] ? ip : "-");
+    char lan[16], tail[RECENT_LINES][RECENT_LEN];
+    const char *log[RECENT_LINES];
+    wifi_address(lan, sizeof(lan));
+    portENTER_CRITICAL(&recent_lock);
+    memcpy(tail, recent, sizeof(tail));
+    portEXIT_CRITICAL(&recent_lock);
+    for (int i = 0; i < RECENT_LINES; ++i) log[i] = tail[i];
+    display_home(status->relay_up ? "ONLINE" : connection_phase(status), ssid, lan[0] ? lan : "-",
+                 status->ip[0] ? status->ip : "-",
+                 status->relay_up ? "V:VNC S:SSH P:PEERS W:WI-FI" : "V:VNC S:SSH W:WI-FI", log, RECENT_LINES);
 }
 
 // Shows an error in full and waits: true for Enter (retry or edit), false for Esc/G0/Fn+Q.
@@ -623,6 +675,7 @@ void app_main(void)
         .management_url = CONFIG_ADV_MANAGEMENT_URL, .setup_key = CONFIG_ADV_SETUP_KEY,
     };
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
+    esp_log_set_vprintf(log_hook);
     ESP_ERROR_CHECK_WITHOUT_ABORT(status_display_init());
     esp_reset_reason_t reason = esp_reset_reason();
     ESP_LOGI(TAG, "Boot, reset reason=%d (%s)", (int)reason, reset_name(reason));
@@ -839,21 +892,12 @@ void app_main(void)
         }
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
         else if (status.relay_up && onboard_input) {
-            char lan[16], nb[24], lanline[24];
-            wifi_address(lan, sizeof(lan));
-            address_line(nb, sizeof(nb), "NB  ", status.ip);
-            address_line(lanline, sizeof(lanline), "LAN ", lan);
-            status_display4("ONLINE   W:WI-FI", nb, lanline, "V:VNC S:SSH P:PEERS");
+            home_screen(&status, settings.profiles[profile].ssid);
         }
 #endif
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
         else if (onboard_input) // IP but no relay yet: the network can still be changed
-        {
-            char lan[16], lanline[24];
-            wifi_address(lan, sizeof(lan));
-            address_line(lanline, sizeof(lanline), "LAN ", lan);
-            status_display4(connection_phase(&status), settings.profiles[profile].ssid, lanline, "V:VNC S:SSH W:WI-FI");
-        }
+            home_screen(&status, settings.profiles[profile].ssid);
 #endif
         else status_display(connection_phase(&status), status.ip);
         ESP_LOGI(TAG, "NetBird state=%d ip=%s relay=%d peers_up=%d free_heap=%u",

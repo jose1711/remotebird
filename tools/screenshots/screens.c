@@ -31,7 +31,9 @@ static void term_draw(void *ctx, int row, const term_cell_t *cells, int cursor)
 int main(void)
 {
     status_display_init();
-    status_display4("ONLINE   W:WI-FI", "NB  100.92.14.7", "LAN 192.168.100.123", "V:VNC S:SSH P:PEERS");
+    const char *log[] = {"wifi: disconnected, reason=201", "portal: logged in: hotspot.example",
+                         "VNC: Connection lost, after 412 s", "VNC: closed, after 95 s", "SSH: closed, after 61 s"};
+    display_home("ONLINE", "Cafe Guest", "192.168.100.123", "100.92.14.7", "V:VNC S:SSH P:PEERS W:WI-FI", log, 5);
     save("main.ppm");
     display_field("SSH user@IP[:port]", "alice@100.92.31.5", 5, false, "Enter OK  Esc back");
     save("field.ppm");

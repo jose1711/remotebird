@@ -3,6 +3,7 @@
 #include "fonts.h"
 
 #include "ascii_font.h"
+#include <stdio.h>
 #include <string.h>
 #include "driver/gpio.h"
 #include "esp_check.h"
@@ -64,9 +65,23 @@ static void render(const char *heading, const char *detail, const char *hint)
     render4("REMOTEBIRD", heading, detail, hint);
 }
 
-void status_display4(const char *line0, const char *line1, const char *line2, const char *line3)
+// Home screen in the 7x13 font (34 columns, 10 rows): heading, Wi-Fi, LAN and NetBird lines, the keys,
+// then the latest log lines (oldest first, "" = empty).
+void display_home(const char *heading, const char *ssid, const char *lan, const char *nb, const char *hint,
+                  const char *const *log, int nlog)
 {
-    render4(line0, line1, line2, line3);
+    const font_t *f = &font_7x13;
+    char line[48];
+    display_text_line_font(f, 0, heading, true);
+    snprintf(line, sizeof(line), "WIFI %s", ssid);
+    display_text_line_font(f, 1, line, false);
+    snprintf(line, sizeof(line), "LAN  %s", lan);
+    display_text_line_font(f, 2, line, false);
+    snprintf(line, sizeof(line), "NB   %s", nb);
+    display_text_line_font(f, 3, line, false);
+    display_text_line_font(f, 4, hint, true);
+    for (int i = 0; i < 5; ++i) display_text_line_font(f, 5 + i, i < nlog ? log[i] : "", false);
+    display_term_clear_bottom(10 * f->height);
 }
 
 void status_display(const char *heading, const char *detail)
