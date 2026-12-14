@@ -448,8 +448,8 @@ static void find_js_fields(const char *html, const char *end, js_fields_t *js)
                 else if ((size_t)(close - p) >= 5 && !strncmp(p, "false", 5)) checked = '0';
                 else continue;
                 value[0] = 0;
-            } else if (strcmp(prop, "value") || !js_value(&p, close, value, sizeof(value))) {
-                continue;
+            } else if (strcmp(prop, "value") || !js_value(&p, close, value, sizeof(value)) || !value[0]) {
+                continue; // an empty value is a reset, not a way in
             }
             int i = 0;
             while (i < js->n && (strcmp(js->f[i].form, form) || strcmp(js->f[i].field, field) ||
