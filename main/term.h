@@ -30,3 +30,7 @@ void term_row_text(const term_t *t, int row, char *out);
 // Changes the active size; the caller tells the remote side (SSH window-change).
 void term_resize(term_t *t, int cols, int rows);
 void term_size(const term_t *t, int *cols, int *rows);
+// Calls line(ctx, text) with UTF-8 text for every line that scrolled off the screen (oldest first, at most
+// TERM_HISTORY) and then for the rows of the screen. Trailing spaces and trailing empty rows are cut.
+enum { TERM_HISTORY = 200 };
+void term_dump(const term_t *t, void (*line)(void *ctx, const char *text), void *ctx);

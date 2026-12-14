@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -40,3 +41,11 @@ esp_err_t sd_save_wifi(const wifi_profile_t *profiles, size_t count);
 // Host key check against KNOWN.TXT: 1 = known and equal, 0 = new and stored, -1 = different key,
 // -2 = card error (not readable, or the new key could not be stored): the key is not verified.
 int sd_known_host(const char *hostport, const uint8_t key[32]);
+
+// A new numbered file in /remotebird/SHOTS (PREFIX0001.EXT) that stays open, with the card mounted, until
+// sd_capture_close(). name receives the file name. NULL when there is no card or no free number.
+typedef struct sd_capture sd_capture_t;
+sd_capture_t *sd_capture_open(const char *prefix, const char *ext, char name[16]);
+FILE *sd_capture_file(sd_capture_t *capture);
+// Closes the file and unmounts the card; without keep the file is deleted (a failed capture).
+void sd_capture_close(sd_capture_t *capture, bool keep);

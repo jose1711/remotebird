@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_random.h"
 #include "esp_system.h"
 
@@ -23,6 +24,7 @@ typedef struct {
     bool resized; // the font changed: tell the server the new terminal size
     bool ready;     // the shell runs: from here on the session reads the keys itself
     bool cancelled; // the user stopped the connection while it was being set up
+    int64_t label_until; // a message at the top of the screen is removed then (us)
     const char *host_error; // why the host key was rejected
 } app_t;
 
@@ -56,9 +58,37 @@ static bool io_send(void *ctx, const void *data, size_t size)
     return wg_send(((app_t *)ctx)->fd, data, size);
 }
 
+static void dump_line(void *ctx, const char *text)
+{
+    fputs(text, ctx);
+    fputc('\n', ctx);
+}
+
+// Fn+O: the scrollback and the screen as a text file in /remotebird/SHOTS.
+static void save_text(app_t *a)
+{
+    char name[16], message[24];
+    sd_capture_t *c = sd_capture_open("SSH", "TXT", name);
+    if (c) {
+        FILE *f = sd_capture_file(c);
+        term_dump(a->term, dump_line, f);
+        bool ok = !ferror(f);
+        sd_capture_close(c, ok);
+        snprintf(message, sizeof(message), ok ? "Saved %s" : "Save failed", name);
+    } else {
+        snprintf(message, sizeof(message), "No SD card");
+    }
+    display_label(message);
+    a->label_until = esp_timer_get_time() + 2000000;
+}
+
 static int io_key(void *ctx)
 {
     app_t *a = ctx;
+    if (a->label_until && esp_timer_get_time() >= a->label_until) { // the message covered the first row
+        a->label_until = 0;
+        term_redraw(a->term);
+    }
     a->ready = true;
     session_stats_sample();
     if (!a->online()) return SSH_KEY_ABORT;
@@ -71,6 +101,10 @@ static int io_key(void *ctx)
         term_redraw(a->term);
         display_term_clear_bottom(font_rows() * font()->height);
         return pick;
+    }
+    if ((key & KEY_FN) && (key & KEY_CODE_MASK) == 'o' && !(key & KEY_REPEAT)) {
+        save_text(a);
+        return 0;
     }
     if ((key & KEY_FN) && (key & KEY_CODE_MASK) == 'f' && !(key & KEY_REPEAT)) {
         font_index = (font_index + 1) % (sizeof(fonts) / sizeof(fonts[0]));

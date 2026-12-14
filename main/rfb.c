@@ -63,6 +63,9 @@ typedef struct {
     unsigned fb_x0, fb_y0, fb_x1, fb_y1; // changes outside the view in this update
     int64_t frame_until;
     bool warned;               // the UNENCRYPTED label was shown
+    void *shot;                // screenshot in progress (io->shot_begin handle): nothing is drawn meanwhile
+    char shot_name[16];
+    int64_t shot_start;
     bool mode_pending;         // Fn+C requested a format switch...
     bool mode_answered;        // ...the update answering the forced request arrived...
     bool mode_quiet;           // ...and the line has gone quiet: no update is on its way
@@ -426,8 +429,50 @@ static void tile_fill(uint16_t *tile, unsigned tw, unsigned th, unsigned x, unsi
         for (unsigned i = x; i < x1; ++i) tile[j * tw + i] = px;
 }
 
+static void show_label(rfb_t *r, const char *text);
+
+// Ends the screenshot; a finished picture shows its name, a failed one is deleted by shot_end.
+static void shot_finish(rfb_t *r, bool ok)
+{
+    if (!r->shot) return;
+    r->io->shot_end(r->io->ctx, r->shot, ok);
+    r->shot = NULL;
+    r->refresh = true; // the LCD was not updated meanwhile
+    char text[24];
+    snprintf(text, sizeof(text), "Saved %s", r->shot_name);
+    show_label(r, ok ? text : "Screenshot failed");
+}
+
+// A decoded block: into the screenshot file while one is made, else onto the LCD (if visible).
+static void emit_tile(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pix, unsigned stride)
+{
+    if (r->shot) {
+        if (!r->io->shot_pixels(r->io->ctx, r->shot, x, y, w, h, pix, stride)) shot_finish(r, false);
+    } else {
+        unsigned cx = x, cy = y, cw = w, ch = h;
+        if (clip(r, &cx, &cy, &cw, &ch)) blit(r, x, y, w, h, pix, stride);
+    }
+}
+
+// Raw rectangle for a screenshot: rows in chunks that fit the row buffer.
+static void raw_shot(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    unsigned chunk = W * MAX_SCALE;
+    for (unsigned j = 0; j < h && !r->err; ++j) {
+        for (unsigned off = 0; off < w && !r->err; off += chunk) {
+            unsigned n = min_u(chunk, w - off);
+            get_pixels(r, r->rows, n);
+            if (!r->err) emit_tile(r, x + off, y + j, n, 1, r->rows, n);
+        }
+    }
+}
+
 static void raw_rect(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h)
 {
+    if (r->shot) {
+        raw_shot(r, x, y, w, h);
+        return;
+    }
     // Only the visible columns are kept; `scale` rows form one LCD row.
     unsigned cx = x > r->ox ? x : r->ox, cend = min_u(x + w, r->ox + view_w(r));
     bool cols = cx < cend;
@@ -498,11 +543,6 @@ static void analyze_tile(rfb_t *r, const uint16_t *tile, unsigned x, unsigned y,
     }
 }
 
-static bool tile_visible(const rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h)
-{
-    return clip(r, &x, &y, &w, &h);
-}
-
 static void hextile_rect(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h)
 {
     uint16_t bg = 0, fg = 0;
@@ -525,7 +565,7 @@ static void hextile_rect(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned 
                 }
             }
             if (!r->err) analyze_tile(r, r->tile, tx, ty, tw, th);
-            if (!r->err && tile_visible(r, tx, ty, tw, th)) blit(r, tx, ty, tw, th, r->tile, tw);
+            if (!r->err) emit_tile(r, tx, ty, tw, th, r->tile, tw);
         }
     }
 }
@@ -620,7 +660,7 @@ static void zrle_rect(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h)
             unsigned tw = min_u(64, x + w - tx), th = min_u(64, y + h - ty);
             zrle_tile(r, tw, th);
             if (!r->err) analyze_tile(r, r->tile, tx, ty, tw, th);
-            if (!r->err && tile_visible(r, tx, ty, tw, th)) blit(r, tx, ty, tw, th, r->tile, tw);
+            if (!r->err) emit_tile(r, tx, ty, tw, th, r->tile, tw);
         }
     }
     r->zmode = false;
@@ -1096,6 +1136,16 @@ static bool handle_key(rfb_t *r, int key)
             r->mode_answered = r->mode_quiet = false;
         }
         return true;
+    case 'o': // screenshot of the whole desktop: no drawing until the full picture has arrived
+        if (!r->io->shot_begin || r->shot) return true;
+        r->shot = r->io->shot_begin(r->io->ctx, r->remote_w, r->remote_h, r->shot_name);
+        if (!r->shot) {
+            show_label(r, "No SD card");
+            return true;
+        }
+        r->shot_start = now_ms(r);
+        show_label(r, "Saving screenshot");
+        return request(r, false, 0, 0, r->remote_w, r->remote_h);
     case 'm':
         r->mouse = !r->mouse;
         show_label(r, r->mouse ? "Mouse mode" : "Keyboard mode");
@@ -1285,6 +1335,7 @@ static const char *session(rfb_t *r, const char *password)
         return "Connection lost";
     if (whole) r->map_fetched = now_ms(r);
     for (;;) {
+        if (r->shot && r->io->now_ms && now_ms(r) - r->shot_start > 120000) shot_finish(r, false);
         hide_frame_when_due(r);
         if (r->fn_held && r->fn_tap && !r->map_select && r->map_w && r->io->now_ms &&
             now_ms(r) - r->fn_down >= 600) { // Fn held alone: jump target on the minimap
@@ -1339,10 +1390,12 @@ static const char *session(rfb_t *r, const char *password)
         if (type != 0) return "Unexpected message";
         rd8(r);
         unsigned count = rd16(r);
+        uint32_t area = 0; // pixels of the rectangles in this update
         for (unsigned i = 0; i < count && !r->err; ++i) {
             unsigned x = rd16(r), y = rd16(r), w = rd16(r), h = rd16(r);
             int32_t enc = (int32_t)rd32(r);
             if (r->err) break;
+            if (enc >= 0) area += w * h;
             if (r->mode_pending && enc != -223 && x + w >= r->remote_w && y + h >= r->remote_h && w && h)
                 r->mode_answered = true; // the forced request's update
             if (enc != -223 && now_ms(r) < r->follow_until) { // changes outside the view
@@ -1364,6 +1417,7 @@ static const char *session(rfb_t *r, const char *password)
                 zrle_rect(r, x, y, w, h);
                 break;
             case -223:
+                shot_finish(r, false); // the size changed under it
                 r->remote_w = w, r->remote_h = h;
                 map_layout(r);
                 r->ox = min_u(r->ox, max_origin(w, W * r->scale, r->scale));
@@ -1375,6 +1429,7 @@ static const char *session(rfb_t *r, const char *password)
             default: return "Unknown encoding";
             }
         }
+        if (r->shot && area >= r->remote_w * r->remote_h) shot_finish(r, true); // the update with the whole desktop
         if (!r->err && r->io->insecure && !r->warned) { // after the first picture, which would cover it
             r->warned = true;
             show_label(r, "UNENCRYPTED");
@@ -1449,6 +1504,7 @@ const char *rfb_view(const rfb_io_t *io, const char *password)
     const char *error = session(r, password);
     if (!r->err) sync_mods(r, 0); // never leave Ctrl/Alt held on the server
     if (r->mouse && r->io->mouse_mode) r->io->mouse_mode(r->io->ctx, false);
+    if (r->shot) r->io->shot_end(r->io->ctx, r->shot, false); // the viewer closed in the middle of it
     rfb_inflater_free(r->z);
     free_buffers(r);
     free(r);

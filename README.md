@@ -119,6 +119,7 @@ All settings are in the `remotebird/` directory of the card (files in the card r
 | `NBID.BIN` | optional WireGuard identity |
 | `LOG.TXT` | event log (boots, sessions, memory, captive portal results) |
 | `PORTAL.HTM` | the last captive portal page, for debugging |
+| `SHOTS/` | screenshots (`SHOT0001.BMP`) and saved terminal text (`SSH0001.TXT`) |
 
 Passwords, keys and the setup key are stored in plain text: keep the card safe.
 
@@ -173,6 +174,7 @@ relay unreachable). Addresses in `100.64.0.0/10` that the tunnel does not serve 
 | Fn+C | colour mode: Quality (16-bit) → Fast (256 colours) → Gray |
 | Fn+X | subpixel calibration for 2:1 (choice saved to `SUBPIX.TXT`) |
 | Fn+M | mouse mode on/off (the RGB LED is blue while on) |
+| Fn+O | screenshot of the whole remote desktop to `SHOTS/SHOT0001.BMP` (16-bit BMP). The picture is requested in full and written to the card tile by tile, so the LCD does not update until it is done (a large desktop takes tens of seconds) |
 | Fn+P | local crosshair at the pointer, for servers that do not draw the cursor |
 | Fn+R | redraw |
 | Fn+K | key menu: **KEYS** (Home, End, PgUp, PgDn, Insert, PrtScr, Pause, locks, Menu, Ctrl+Alt+Del, …) and **WINDOWS** (Win+L, Win+D, Win+E, Win+R, Win+Shift+S, …); Tab switches tabs, held Shift/Ctrl/Alt are applied |
@@ -209,6 +211,7 @@ outage. It needs about 25 KB of RAM, plus 43 KB for ZRLE. Without that much memo
 | Alt+key | Meta (Esc prefix) |
 | Shift/Ctrl + arrows | xterm modifier sequences |
 | Fn+K | key menu |
+| Fn+O | save the screen and the scrollback (the last 200 lines that scrolled off) as UTF-8 text to `SHOTS/SSH0001.TXT` |
 | Fn+F | font: 7×13 (34×10) → 9×15 (26×9) → 5×8 (40×16); the server is told the new size |
 | Fn+Q or G0 | close the session |
 

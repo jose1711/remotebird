@@ -12,6 +12,8 @@ enum { S_NORMAL, S_ESC, S_CSI, S_STRING, S_STRING_ESC, S_CHARSET };
 struct term {
     term_cell_t cell[MAXR][MAXC];
     term_cell_t (*alt_save)[MAXC]; // main screen while the alternate one is shown (allocated then)
+    char history[TERM_HISTORY][MAXC]; // lines that scrolled off the top (characters only), a ring
+    int history_next, history_count;
     bool dirty[MAXR];
     int cols, rows;
     int cx, cy, top, bot;
@@ -96,6 +98,13 @@ static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v;
 static void scroll_up(term_t *t, int top, int bot, int n)
 {
     if (n > bot - top + 1) n = bot - top + 1;
+    if (top == 0 && !t->alt_active) { // lines leaving the screen at the top are kept
+        for (int y = 0; y < n; ++y) {
+            for (int x = 0; x < MAXC; ++x) t->history[t->history_next][x] = (char)t->cell[y][x].ch;
+            t->history_next = (t->history_next + 1) % TERM_HISTORY;
+            if (t->history_count < TERM_HISTORY) ++t->history_count;
+        }
+    }
     memmove(t->cell[top], t->cell[top + n], sizeof(t->cell[0]) * (bot - top + 1 - n));
     for (int y = bot - n + 1; y <= bot; ++y) blank(t, t->cell[y], C);
     for (int y = top; y <= bot; ++y) t->dirty[y] = true;
@@ -560,6 +569,42 @@ void term_resize(term_t *t, int cols, int rows)
     t->wrap_next = false;
     for (int y = 0; y < MAXR; ++y) t->dirty[y] = true;
     t->drawn_cy = -1;
+}
+
+// ISO 8859-2 characters of a row as UTF-8 without trailing spaces.
+static void line_utf8(const char *chars, int n, void (*line)(void *ctx, const char *text), void *ctx)
+{
+    while (n > 0 && (chars[n - 1] == ' ' || (uint8_t)chars[n - 1] == 0xa0)) --n;
+    char out[MAXC * 3 + 1];
+    size_t o = 0;
+    for (int i = 0; i < n; ++i) {
+        uint8_t ch = (uint8_t)chars[i];
+        uint32_t cp = ch >= 0xa0 ? latin2[ch - 0xa0] : ch >= 32 && ch < 127 ? ch : '?';
+        if (cp < 0x80) out[o++] = (char)cp;
+        else if (cp < 0x800) out[o++] = (char)(0xc0 | cp >> 6), out[o++] = (char)(0x80 | (cp & 0x3f));
+        else out[o++] = (char)(0xe0 | cp >> 12), out[o++] = (char)(0x80 | (cp >> 6 & 0x3f)), out[o++] = (char)(0x80 | (cp & 0x3f));
+    }
+    out[o] = 0;
+    line(ctx, out);
+}
+
+void term_dump(const term_t *t, void (*line)(void *ctx, const char *text), void *ctx)
+{
+    for (int i = 0; i < t->history_count; ++i) {
+        int index = (t->history_next - t->history_count + i + TERM_HISTORY) % TERM_HISTORY;
+        line_utf8(t->history[index], MAXC, line, ctx);
+    }
+    int last = -1; // the last row that is not empty
+    char row[MAXC];
+    for (int y = 0; y < R; ++y) {
+        for (int x = 0; x < C; ++x) row[x] = (char)t->cell[y][x].ch;
+        for (int x = 0; x < C; ++x)
+            if (row[x] != ' ' && (uint8_t)row[x] != 0xa0) last = y;
+    }
+    for (int y = 0; y <= last; ++y) {
+        for (int x = 0; x < C; ++x) row[x] = (char)t->cell[y][x].ch;
+        line_utf8(row, C, line, ctx);
+    }
 }
 
 void term_size(const term_t *t, int *cols, int *rows)

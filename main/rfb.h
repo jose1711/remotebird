@@ -30,6 +30,13 @@ typedef struct {
     void (*subpixel_chosen)(void *ctx, unsigned value); // optional: store the choice
     void (*mouse_mode)(void *ctx, bool on); // optional indicator (LED) for the Fn+M mouse mode
     bool insecure; // the connection is not encrypted: labels get a "! " prefix, one says UNENCRYPTED
+    // Screenshot of the whole desktop (optional; Fn+O). shot_begin opens the file (NULL: cannot) and fills in its
+    // name; shot_pixels gets decoded blocks (big-endian RGB565, stride in pixels), false = write failed;
+    // shot_end closes the file, ok = the picture is complete.
+    void *(*shot_begin)(void *ctx, unsigned w, unsigned h, char name[16]);
+    bool (*shot_pixels)(void *ctx, void *shot, unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pixels,
+                        unsigned stride);
+    void (*shot_end)(void *ctx, void *shot, bool ok);
 } rfb_io_t;
 
 // Returns a displayable error, or NULL when the user closed the viewer.

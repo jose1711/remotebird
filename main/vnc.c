@@ -100,6 +100,91 @@ static void io_subpixel_chosen(void *ctx, unsigned value)
     if (value < RFB_SUBPIX_COUNT) sd_write_setting("SUBPIX.TXT", subpixel_names[value]);
 }
 
+// ---- screenshot: a 16-bit BMP (RGB565, top-down) whose blocks are written where they belong ----
+
+typedef struct {
+    sd_capture_t *file;
+    unsigned w, stride; // row length in bytes, padded to 4
+    long pos;           // where the next write goes without a seek
+    long size, end;     // the size the header promises, the end of the data written so far
+} shot_t;
+
+enum { BMP_HEADER = 14 + 40 + 12 };
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = v, p[1] = v >> 8, p[2] = v >> 16, p[3] = v >> 24;
+}
+
+static void *io_shot_begin(void *ctx, unsigned w, unsigned h, char name[16])
+{
+    (void)ctx;
+    shot_t *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    s->file = sd_capture_open("SHOT", "BMP", name);
+    if (!s->file) {
+        free(s);
+        return NULL;
+    }
+    s->w = w;
+    s->stride = (w * 2 + 3) & ~3u;
+    s->size = BMP_HEADER + (long)s->stride * h;
+    uint8_t head[BMP_HEADER] = {'B', 'M'};
+    put32(head + 2, BMP_HEADER + s->stride * h);
+    put32(head + 10, BMP_HEADER);
+    put32(head + 14, 40);               // BITMAPINFOHEADER
+    put32(head + 18, w);
+    put32(head + 22, (uint32_t)-(int32_t)h); // negative: the top row comes first
+    head[26] = 1;                       // planes
+    head[28] = 16;                      // bits per pixel
+    put32(head + 30, 3);                // BI_BITFIELDS: the masks follow
+    put32(head + 34, s->stride * h);
+    put32(head + 38, 2835), put32(head + 42, 2835);
+    put32(head + 54, 0xf800), put32(head + 58, 0x07e0), put32(head + 62, 0x001f);
+    if (fwrite(head, 1, sizeof(head), sd_capture_file(s->file)) != sizeof(head)) {
+        sd_capture_close(s->file, false);
+        free(s);
+        return NULL;
+    }
+    s->pos = s->end = BMP_HEADER;
+    return s;
+}
+
+static bool io_shot_pixels(void *ctx, void *shot, unsigned x, unsigned y, unsigned w, unsigned h,
+                           const uint16_t *pixels, unsigned stride)
+{
+    (void)ctx;
+    shot_t *s = shot;
+    FILE *f = sd_capture_file(s->file);
+    for (unsigned j = 0; j < h; ++j) {
+        long offset = BMP_HEADER + (long)(y + j) * s->stride + (long)x * 2;
+        if (offset != s->pos && fseek(f, offset, SEEK_SET)) return false;
+        for (unsigned i = 0; i < w; i += 64) { // the pixels come big-endian, a BMP wants little-endian
+            uint16_t row[64];
+            unsigned n = w - i < 64 ? w - i : 64;
+            for (unsigned k = 0; k < n; ++k) {
+                uint16_t v = pixels[j * stride + i + k];
+                row[k] = (uint16_t)(v << 8 | v >> 8);
+            }
+            if (fwrite(row, 2, n, f) != n) return false;
+        }
+        s->pos = offset + (long)w * 2;
+        if (s->pos > s->end) s->end = s->pos;
+    }
+    return true;
+}
+
+static void io_shot_end(void *ctx, void *shot, bool ok)
+{
+    (void)ctx;
+    shot_t *s = shot;
+    FILE *f = sd_capture_file(s->file);
+    // the padding of the last row is never written: viewers want the file as long as the header says
+    if (ok && s->end < s->size && (fseek(f, s->size - 1, SEEK_SET) || fputc(0, f) == EOF)) ok = false;
+    sd_capture_close(s->file, ok);
+    free(s);
+}
+
 static int64_t io_now_ms(void *ctx)
 {
     (void)ctx;
@@ -138,7 +223,7 @@ const char *vnc_connect(const char *endpoint, const char *password, bool (*onlin
     net_path_t path = NET_PATH_TUNNEL;
     const char *error = wg_tcp_connect(endpoint, 5900, &s.fd, &path, keyboard_cancel_pressed);
     if (error) return strcmp(error, WG_CANCELLED) ? error : NULL;
-    rfb_io_t io = {io_recv, io_send, io_draw, io_key, vnc_encrypt, &s, RFB_ENC_ALL, io_label, &colour_mode, io_now_ms, &subpixel, io_subpixel_chosen, io_mouse_mode, false};
+    rfb_io_t io = {io_recv, io_send, io_draw, io_key, vnc_encrypt, &s, RFB_ENC_ALL, io_label, &colour_mode, io_now_ms, &subpixel, io_subpixel_chosen, io_mouse_mode, false, io_shot_begin, io_shot_pixels, io_shot_end};
     io.insecure = path == NET_PATH_DIRECT; // RFB itself is not encrypted: only the tunnel protects it
     ESP_LOGI("vnc", "free heap %u, largest block %u", (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));

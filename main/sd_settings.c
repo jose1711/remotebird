@@ -267,6 +267,52 @@ int sd_known_host(const char *hostport, const uint8_t key[32])
     return result;
 }
 
+struct sd_capture {
+    sdmmc_card_t *card;
+    FILE *file;
+    char path[48];
+};
+
+sd_capture_t *sd_capture_open(const char *prefix, const char *ext, char name[16])
+{
+    sd_capture_t *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    if (sd_mount(&c->card) != ESP_OK) {
+        free(c);
+        return NULL;
+    }
+    mkdir(DIR "/SHOTS", 0775); // fails harmlessly when it exists
+    for (unsigned n = 1; n <= 9999; ++n) {
+        char file[16];
+        struct stat st;
+        snprintf(file, sizeof(file), "%s%04u.%s", prefix, n, ext);
+        snprintf(c->path, sizeof(c->path), DIR "/SHOTS/%s", file);
+        if (stat(c->path, &st) == 0) continue;
+        c->file = fopen(c->path, "wb");
+        if (c->file) memcpy(name, file, strlen(file) + 1);
+        break;
+    }
+    if (!c->file) {
+        sd_unmount(c->card);
+        free(c);
+        return NULL;
+    }
+    return c;
+}
+
+FILE *sd_capture_file(sd_capture_t *c)
+{
+    return c->file;
+}
+
+void sd_capture_close(sd_capture_t *c, bool keep)
+{
+    if (fclose(c->file)) keep = false;
+    if (!keep) remove(c->path);
+    sd_unmount(c->card);
+    free(c);
+}
+
 sd_settings_result_t load_sd_settings(netbird_settings_t *settings)
 {
     sdmmc_card_t *card;
