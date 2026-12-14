@@ -29,6 +29,7 @@ typedef struct {
     unsigned *subpixel; // RFB_SUBPIX_*; may be NULL (off). Changed by the Fn+X calibration.
     void (*subpixel_chosen)(void *ctx, unsigned value); // optional: store the choice
     void (*mouse_mode)(void *ctx, bool on); // optional indicator (LED) for the Fn+M mouse mode
+    bool insecure; // the connection is not encrypted: labels get a "! " prefix, one says UNENCRYPTED
 } rfb_io_t;
 
 // Returns a displayable error, or NULL when the user closed the viewer.

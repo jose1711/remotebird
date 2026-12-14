@@ -176,6 +176,7 @@ static bool wifi_online(void)
 static char vnc_endpoint[22];
 static char vnc_password[9];
 static char vnc_password_for[22]; // the endpoint the password belongs to
+static char vnc_direct_ack[22];   // the direct (unencrypted) endpoint that the user accepted
 static bool vnc_password_known, vnc_resume;
 
 // One line in LOG.TXT with uptime, Wi-Fi/relay state and memory.
@@ -229,6 +230,14 @@ again:
             return;
     }
     resume = false;
+    if (direct_endpoint(vnc_endpoint) && strcmp(vnc_direct_ack, vnc_endpoint)) { // once per host
+        if (!error_choice("VNC NOT ENCRYPTED",
+                          "The picture, your keys and the password exchange cross the network unencrypted. "
+                          "Continue only on a network you trust.",
+                          "Enter: connect   Esc: back"))
+            return;
+        strlcpy(vnc_direct_ack, vnc_endpoint, sizeof(vnc_direct_ack));
+    }
     if (vnc_password_known && strcmp(vnc_password_for, vnc_endpoint)) { // another server
         explicit_bzero(vnc_password, sizeof(vnc_password));
         vnc_password_known = false;

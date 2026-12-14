@@ -62,6 +62,7 @@ typedef struct {
     bool follow_box;
     unsigned fb_x0, fb_y0, fb_x1, fb_y1; // changes outside the view in this update
     int64_t frame_until;
+    bool warned;               // the UNENCRYPTED label was shown
     bool mode_pending;         // Fn+C requested a format switch...
     bool mode_answered;        // ...the update answering the forced request arrived...
     bool mode_quiet;           // ...and the line has gone quiet: no update is on its way
@@ -749,11 +750,20 @@ static void show_map(rfb_t *r)
     paint_map_image(r);
 }
 
+// Status text through the io label callback; "! " marks an unencrypted connection.
+static void put_label(rfb_t *r, const char *text)
+{
+    if (!r->io->label) return;
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%s%s", r->io->insecure ? "! " : "", text);
+    r->io->label(r->io->ctx, buf);
+}
+
 // Short status text at the top; the strip is fetched again from the server afterwards.
 static void show_label(rfb_t *r, const char *text)
 {
     if (!r->io->label) return;
-    r->io->label(r->io->ctx, text);
+    put_label(r, text);
     if (r->io->now_ms) r->label_until = now_ms(r) + 1500;
 }
 
@@ -1220,7 +1230,7 @@ static bool calibrate(rfb_t *r)
         if (code == KEY_ESC || code == KEY_BACK || code == '`' || ((key & KEY_FN) && (code == 'x' || code == 'q'))) break;
     }
     r->scale = saved_scale; // set_view() redraws the picture
-    return set_view(r, saved_scale, saved_ox, saved_oy) && (!r->io->label || (r->io->label(r->io->ctx, names[*sp]), true));
+    return set_view(r, saved_scale, saved_ox, saved_oy) && (put_label(r, names[*sp]), true);
 }
 
 // ---- protocol ------------------------------------------------------------
@@ -1307,7 +1317,7 @@ static const char *session(rfb_t *r, const char *password)
                 r->mode_pending = r->mode_quiet = r->mode_answered = false;
                 r->held_request = false; // the full refresh below covers whatever was held
                 if (!set_format(r, (r->mode + 1) % RFB_MODE_COUNT)) return "Connection lost";
-                if (r->io->label) r->io->label(r->io->ctx, mode_names[r->mode]);
+                put_label(r, mode_names[r->mode]);
                 if (!request_view(r, false)) return "Connection lost";
             }
             continue;
@@ -1364,6 +1374,10 @@ static const char *session(rfb_t *r, const char *password)
                 break;
             default: return "Unknown encoding";
             }
+        }
+        if (!r->err && r->io->insecure && !r->warned) { // after the first picture, which would cover it
+            r->warned = true;
+            show_label(r, "UNENCRYPTED");
         }
         if (r->err) return "Connection lost";
         // Servers merge outstanding requests into one update (libvncserver does), so

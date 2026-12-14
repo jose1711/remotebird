@@ -126,9 +126,11 @@ const char *vnc_connect(const char *endpoint, const char *password, bool (*onlin
 {
     session_t s = {.fd = -1, .online = online};
     session_stats_start(); // also counts a failed connection attempt
-    const char *error = wg_tcp_connect(endpoint, 5900, &s.fd, NULL);
+    net_path_t path = NET_PATH_TUNNEL;
+    const char *error = wg_tcp_connect(endpoint, 5900, &s.fd, &path);
     if (error) return error;
-    rfb_io_t io = {io_recv, io_send, io_draw, io_key, vnc_encrypt, &s, RFB_ENC_ALL, io_label, &colour_mode, io_now_ms, &subpixel, io_subpixel_chosen, io_mouse_mode};
+    rfb_io_t io = {io_recv, io_send, io_draw, io_key, vnc_encrypt, &s, RFB_ENC_ALL, io_label, &colour_mode, io_now_ms, &subpixel, io_subpixel_chosen, io_mouse_mode, false};
+    io.insecure = path == NET_PATH_DIRECT; // RFB itself is not encrypted: only the tunnel protects it
     ESP_LOGI("vnc", "free heap %u, largest block %u", (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
     error = rfb_view(&io, password);
