@@ -11,6 +11,7 @@
 #include "led.h"
 #include "session_stats.h"
 #include "term.h"
+#include "wg_net.h"
 #include "sd_settings.h"
 
 #include "esp_event.h"
@@ -210,6 +211,13 @@ static bool error_choice(const char *title, const char *error, const char *hint)
         if (code == KEY_ESC || code == KEY_BACK || code == '`' || ((key & KEY_FN) && code == 'q')) return false;
         vTaskDelay(pdMS_TO_TICKS(30));
     }
+}
+
+// The endpoint is reached over Wi-Fi, not through NetBird.
+static bool direct_endpoint(const char *endpoint)
+{
+    net_path_t path;
+    return wg_endpoint_path(endpoint, &path) && path == NET_PATH_DIRECT;
 }
 
 static void open_viewer(bool resume)
@@ -791,7 +799,12 @@ void app_main(void)
         nbl_status_t status = {0};
         nbl_get_status(&status);
         if ((status.state == NBL_FATAL || status.state == NBL_RETRY_WAIT) && status.last_error[0]) {
-            display_error(status.state == NBL_FATAL ? "NETBIRD LOGIN ERROR" : "NETBIRD RETRY", status.last_error);
+            const char *title = status.state == NBL_FATAL ? "NETBIRD LOGIN ERROR" : "NETBIRD RETRY";
+#ifndef CONFIG_EXAMPLE_USE_OPENETH
+            if (onboard_input) display_message(title, status.last_error, "V:VNC S:SSH W:WI-FI"); // hosts outside NetBird still work
+            else
+#endif
+            display_error(title, status.last_error);
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
             if (status.state == NBL_FATAL && strstr(status.last_error, "not registered") && onboard_input &&
                 !settings.setup_key[0]) {
@@ -814,15 +827,15 @@ void app_main(void)
 #endif
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
         else if (onboard_input) // IP but no relay yet: the network can still be changed
-            status_display3(connection_phase(&status), settings.profiles[profile].ssid, "W: Wi-Fi networks");
+            status_display3(connection_phase(&status), settings.profiles[profile].ssid, "V:VNC S:SSH W:WI-FI");
 #endif
         else status_display(connection_phase(&status), status.ip);
         ESP_LOGI(TAG, "NetBird state=%d ip=%s relay=%d peers_up=%d free_heap=%u",
                  (int)status.state, status.ip, (int)status.relay_up, (int)status.peers_up,
                  (unsigned)esp_get_free_heap_size());
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
-        if (onboard_input && wifi_online()) { // W always, the clients once the relay is up
-            if (status.relay_up && vnc_resume) {
+        if (onboard_input && wifi_online()) { // W, V and S always, the peer list once the relay is up
+            if ((status.relay_up || direct_endpoint(vnc_endpoint)) && vnc_resume) {
                 open_viewer(true);
                 continue;
             }
@@ -832,10 +845,6 @@ void app_main(void)
                     wifi_pick(&settings, &profile);
                     break;
                 }
-                if (!status.relay_up) {
-                    vTaskDelay(pdMS_TO_TICKS(100));
-                    continue;
-                }
                 if (key == 'v' || key == 'V') {
                     open_viewer(false);
                     break;
@@ -844,7 +853,7 @@ void app_main(void)
                     open_ssh(NULL);
                     break;
                 }
-                if (key == 'p' || key == 'P') {
+                if (status.relay_up && (key == 'p' || key == 'P')) {
                     peers_view();
                     break;
                 }
