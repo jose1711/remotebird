@@ -211,8 +211,14 @@ void display_term_clear_range(int y0, int y1)
 // A row of plain text (menus, lists) in the given font; longer text is cut.
 void display_text_line_font(const font_t *font, int row, const char *text, bool inverse)
 {
+    display_text_line_at(font, row, text, inverse, 0, 0);
+}
+
+// The same with a margin: moved xoff pixels right and yoff pixels down, cut at the right margin too.
+void display_text_line_at(const font_t *font, int row, const char *text, bool inverse, int xoff, int yoff)
+{
     term_cell_t cells[TERM_COLS];
-    int cols = WIDTH / font->width < TERM_COLS ? WIDTH / font->width : TERM_COLS;
+    int cols = (WIDTH - 2 * xoff) / font->width < TERM_COLS ? (WIDTH - 2 * xoff) / font->width : TERM_COLS;
     bool end = false;
     for (int i = 0; i < cols; ++i) {
         char ch = end ? ' ' : text[i];
@@ -220,7 +226,7 @@ void display_text_line_font(const font_t *font, int row, const char *text, bool 
         if (ch < 32 || ch > 126) ch = '?';
         cells[i] = (term_cell_t){(uint8_t)ch, inverse ? TERM_REVERSE : 0, 0xd69a, 0x0000};
     }
-    display_term_row(row, cells, cols, -1, font);
+    display_term_row_at(row, cells, cols, -1, font, xoff, yoff);
 }
 
 void display_text_line(int row, const char *text, bool inverse)

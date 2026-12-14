@@ -25,5 +25,6 @@ void display_term_clear_bottom(int y0);
 void display_term_clear_range(int y0, int y1);
 void display_text_line(int row, const char *text, bool inverse);
 void display_text_line_font(const font_t *font, int row, const char *text, bool inverse);
+void display_text_line_at(const font_t *font, int row, const char *text, bool inverse, int xoff, int yoff);
 void display_message(const char *title, const char *text, const char *hint);
 void display_rect(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pixels);
