@@ -31,7 +31,7 @@ static void term_draw(void *ctx, int row, const term_cell_t *cells, int cursor)
 int main(void)
 {
     status_display_init();
-    status_display3("ONLINE   W:WI-FI", "100.92.14.7", "V:VNC S:SSH P:PEERS");
+    status_display4("ONLINE   W:WI-FI", "NB  100.92.14.7", "LAN 192.168.100.123", "V:VNC S:SSH P:PEERS");
     save("main.ppm");
     display_field("SSH user@IP[:port]", "alice@100.92.31.5", 5, false, "Enter OK  Esc back");
     save("field.ppm");

@@ -110,6 +110,13 @@ static int decode_event(uint8_t event)
     return held_code;
 }
 
+bool keyboard_cancel_pressed(void)
+{
+    int key = keyboard_read_char();
+    int code = key & KEY_CODE_MASK;
+    return code == KEY_ESC || code == KEY_BACK || ((key & KEY_FN) && code == 'q');
+}
+
 int keyboard_mods(void)
 {
     return mods | (fn ? KEY_FN : 0) | (shifted ? KEY_SHIFT : 0);

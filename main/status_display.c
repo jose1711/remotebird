@@ -44,10 +44,10 @@ static void big_text_row(uint16_t *dst, const char *text, int gy, int cursor)
 
 static int field_cursor = -1; // cursor column of the detail line while an input field is shown
 
-static void render(const char *heading, const char *detail, const char *hint)
+static void render4(const char *line0, const char *line1, const char *line2, const char *line3)
 {
     if (!panel) return;
-    const char *lines[] = {"REMOTEBIRD", heading, detail, hint};
+    const char *lines[] = {line0, line1, line2, line3};
     for (int top = 0; top < HEIGHT; top += BAND) {
         memset(band, 0, sizeof(band));
         int n = top + BAND < HEIGHT ? BAND : HEIGHT - top;
@@ -57,6 +57,16 @@ static void render(const char *heading, const char *detail, const char *hint)
         }
         if (!flush_band(top, n)) return;
     }
+}
+
+static void render(const char *heading, const char *detail, const char *hint)
+{
+    render4("REMOTEBIRD", heading, detail, hint);
+}
+
+void status_display4(const char *line0, const char *line1, const char *line2, const char *line3)
+{
+    render4(line0, line1, line2, line3);
 }
 
 void status_display(const char *heading, const char *detail)

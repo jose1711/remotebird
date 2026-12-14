@@ -195,9 +195,23 @@ static void log_event(const char *what, const char *detail)
 
 static bool stop_requested(void)
 {
-    int key = keyboard_read_char();
-    int code = key & KEY_CODE_MASK;
-    return code == KEY_ESC || code == KEY_BACK || ((key & KEY_FN) && code == 'q');
+    return keyboard_cancel_pressed();
+}
+
+// Address of the Wi-Fi interface ("" without one): where hosts outside NetBird see this device.
+static void wifi_address(char *out, size_t size)
+{
+    esp_netif_ip_info_t info;
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    out[0] = 0;
+    if (netif && esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr)
+        snprintf(out, size, IPSTR, IP2STR(&info.ip));
+}
+
+// "LAN 192.168.1.50": 19 characters at most, the width of the big text.
+static void address_line(char *out, size_t size, const char *label, const char *ip)
+{
+    snprintf(out, size, "%s%s", label, ip[0] ? ip : "-");
 }
 
 // Shows an error in full and waits: true for Enter (retry or edit), false for Esc/G0/Fn+Q.
@@ -248,7 +262,7 @@ again:
         vnc_password_known = true;
     }
     for (bool retry = resume;; retry = true) {
-        status_display(retry ? "VNC RECONNECTING" : "VNC CONNECTING", vnc_endpoint);
+        status_display3(retry ? "VNC RECONNECTING" : "VNC CONNECTING", vnc_endpoint, "G0: cancel");
         const char *error = vnc_connect(vnc_endpoint, vnc_password, wifi_online);
         char stats[96], line[160];
         session_stats_text(stats, sizeof(stats));
@@ -825,12 +839,21 @@ void app_main(void)
         }
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
         else if (status.relay_up && onboard_input) {
-            status_display3("ONLINE   W:WI-FI", status.ip, "V:VNC S:SSH P:PEERS");
+            char lan[16], nb[24], lanline[24];
+            wifi_address(lan, sizeof(lan));
+            address_line(nb, sizeof(nb), "NB  ", status.ip);
+            address_line(lanline, sizeof(lanline), "LAN ", lan);
+            status_display4("ONLINE   W:WI-FI", nb, lanline, "V:VNC S:SSH P:PEERS");
         }
 #endif
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
         else if (onboard_input) // IP but no relay yet: the network can still be changed
-            status_display3(connection_phase(&status), settings.profiles[profile].ssid, "V:VNC S:SSH W:WI-FI");
+        {
+            char lan[16], lanline[24];
+            wifi_address(lan, sizeof(lan));
+            address_line(lanline, sizeof(lanline), "LAN ", lan);
+            status_display4(connection_phase(&status), settings.profiles[profile].ssid, lanline, "V:VNC S:SSH W:WI-FI");
+        }
 #endif
         else status_display(connection_phase(&status), status.ip);
         ESP_LOGI(TAG, "NetBird state=%d ip=%s relay=%d peers_up=%d free_heap=%u",

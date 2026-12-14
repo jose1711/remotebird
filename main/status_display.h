@@ -12,6 +12,8 @@ void display_field(const char *label, const char *value, size_t cursor, bool sec
 void display_error(const char *heading, const char *message);
 
 void status_display3(const char *heading, const char *detail, const char *hint);
+// Four lines of 19 characters, without the REMOTEBIRD title.
+void status_display4(const char *line0, const char *line1, const char *line2, const char *line3);
 void display_label(const char *text);
 #include "term.h"
 #include "fonts.h"

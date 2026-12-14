@@ -21,6 +21,8 @@ typedef struct {
     term_t *term;
     char hostport[24];
     bool resized; // the font changed: tell the server the new terminal size
+    bool ready;     // the shell runs: from here on the session reads the keys itself
+    bool cancelled; // the user stopped the connection while it was being set up
     const char *host_error; // why the host key was rejected
 } app_t;
 
@@ -40,7 +42,13 @@ static void draw_row(void *ctx, int row, const term_cell_t *cells, int cursor_co
 
 static int io_recv(void *ctx, void *data, size_t size, int timeout_ms)
 {
-    return wg_recv(((app_t *)ctx)->fd, data, size, timeout_ms);
+    app_t *a = ctx;
+    int n = wg_recv(a->fd, data, size, timeout_ms, a->ready ? NULL : keyboard_cancel_pressed);
+    if (n == WG_RECV_CANCELLED) {
+        a->cancelled = true;
+        return -1;
+    }
+    return n;
 }
 
 static bool io_send(void *ctx, const void *data, size_t size)
@@ -51,6 +59,7 @@ static bool io_send(void *ctx, const void *data, size_t size)
 static int io_key(void *ctx)
 {
     app_t *a = ctx;
+    a->ready = true;
     session_stats_sample();
     if (!a->online()) return SSH_KEY_ABORT;
     term_flush(a->term); // shows what arrived since the last poll
@@ -116,7 +125,7 @@ static void io_random(void *ctx, uint8_t *out, size_t n)
 
 static void io_progress(void *ctx, const char *step)
 {
-    status_display3("SSH", ((app_t *)ctx)->hostport, step);
+    status_display3("SSH  G0: cancel", ((app_t *)ctx)->hostport, step);
 }
 
 const char *ssh_app_run(const char *target, const char *password, const uint8_t *ed25519_sk,
@@ -131,10 +140,10 @@ const char *ssh_app_run(const char *target, const char *password, const uint8_t 
     app_t a = {.fd = -1, .online = online};
     strlcpy(a.hostport, at + 1, sizeof(a.hostport));
     if (!strchr(a.hostport, ':')) strlcat(a.hostport, ":22", sizeof(a.hostport));
-    status_display3("SSH", a.hostport, "Connecting");
+    status_display3("SSH  G0: cancel", a.hostport, "Connecting");
     session_stats_start(); // also counts a failed connection attempt
-    const char *error = wg_tcp_connect(a.hostport, 22, &a.fd, NULL);
-    if (error) return error;
+    const char *error = wg_tcp_connect(a.hostport, 22, &a.fd, NULL, keyboard_cancel_pressed);
+    if (error) return strcmp(error, WG_CANCELLED) ? error : NULL;
     a.term = term_new(draw_row, &a);
     if (!a.term) {
         close(a.fd);
@@ -150,6 +159,7 @@ const char *ssh_app_run(const char *target, const char *password, const uint8_t 
     term_resize(a.term, font_cols(), font_rows());
     display_term_clear_bottom(font_rows() * font()->height);
     error = ssh_run(&io, auth_failed);
+    if (a.cancelled) error = NULL; // stopped while connecting: the same as closing the shell
     if (a.host_error) error = a.host_error;
     term_free(a.term);
     close(a.fd);

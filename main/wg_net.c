@@ -73,7 +73,19 @@ bool wg_endpoint_path(const char *endpoint, net_path_t *path)
     return true;
 }
 
-const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd_out, net_path_t *path_out)
+// wait_fd() that asks cancel() every 50 ms; -2 when it said so.
+static int wait_fd_cancel(int fd, bool writing, int timeout_ms, net_cancel_fn cancel)
+{
+    if (!cancel) return wait_fd(fd, writing, timeout_ms);
+    for (int left = timeout_ms;; left -= 50) {
+        if (cancel()) return -2;
+        int rc = wait_fd(fd, writing, left < 50 ? left : 50);
+        if (rc != 0 || left <= 50) return rc;
+    }
+}
+
+const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd_out, net_path_t *path_out,
+                           net_cancel_fn cancel)
 {
     struct sockaddr_in addr;
     if (!parse_endpoint(endpoint, default_port, &addr)) return "Invalid IP:port";
@@ -89,11 +101,18 @@ const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd_
     if ((path != NET_PATH_TUNNEL || setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &w.device, sizeof(w.device)) == 0) &&
         flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
         int rc = connect(fd, (const struct sockaddr *)&addr, sizeof(addr));
-        if (rc < 0 && errno == EINPROGRESS && wait_fd(fd, true, 15000) > 0) {
-            int err = 0;
-            socklen_t size = sizeof(err);
-            rc = getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size);
-            if (err) rc = -1;
+        if (rc < 0 && errno == EINPROGRESS) {
+            int waited = wait_fd_cancel(fd, true, 15000, cancel);
+            if (waited == -2) {
+                close(fd);
+                return WG_CANCELLED;
+            }
+            if (waited > 0) {
+                int err = 0;
+                socklen_t size = sizeof(err);
+                rc = getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &size);
+                if (err) rc = -1;
+            }
         }
         if (rc == 0) {
             *fd_out = fd;
@@ -105,9 +124,10 @@ const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd_
     return "TCP connect failed";
 }
 
-int wg_recv(int fd, void *data, size_t size, int timeout_ms)
+int wg_recv(int fd, void *data, size_t size, int timeout_ms, net_cancel_fn cancel)
 {
-    int rc = wait_fd(fd, false, timeout_ms);
+    int rc = wait_fd_cancel(fd, false, timeout_ms, cancel);
+    if (rc == -2) return WG_RECV_CANCELLED;
     if (rc == 0) return 0;
     if (rc < 0) return errno == EINTR ? 0 : -1;
     int n = recv(fd, data, size, 0);
