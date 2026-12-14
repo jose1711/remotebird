@@ -24,6 +24,17 @@ typedef struct {
     bool is_post;
 } request_t;
 
+enum { JS_FIELDS = 6, JS_BYTES = 128 };
+typedef struct { // form fields that a script on the page sets (find_js_fields)
+    struct {
+        char form[32];  // name or id of the form, "#N" for document.forms[N], "*" for any form
+        char field[32]; // name of the field, "#id" for getElementById('id')
+        char value[64];
+        char checked; // 0: .value was set; '1'/'0': .checked = true/false
+    } f[JS_FIELDS];
+    int n;
+} js_fields_t;
+
 typedef struct {
     char *buf; // response, 0-terminated
     int status;
@@ -31,6 +42,7 @@ typedef struct {
     const char *body;
     char cookie[COOKIES][COOKIE_LEN]; // "name=value", sent back to every host of the portal
     request_t next;
+    js_fields_t js;
 } ctx_t;
 
 const char *portal_result_name(portal_result_t r)
@@ -204,17 +216,287 @@ static bool form_add(char *out, size_t cap, const char *name, const char *value)
     return true;
 }
 
+// ---- MD5 (RFC 1321), for MikroTik CHAP logins ----
+
+static void md5_hex(const uint8_t *msg, size_t len, char out[33])
+{
+    static const uint32_t K[64] = {
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391};
+    static const uint8_t R[16] = {7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21};
+    uint32_t h[4] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476};
+    uint8_t blk[64];
+    size_t total = (len + 8) / 64 + 1; // blocks including the padding
+    for (size_t b = 0; b < total; ++b) {
+        for (size_t i = 0; i < 64; ++i) {
+            size_t pos = b * 64 + i;
+            blk[i] = pos < len ? msg[pos] : pos == len ? 0x80 : 0;
+        }
+        if (b == total - 1)
+            for (int i = 0; i < 8; ++i) blk[56 + i] = (uint8_t)(((uint64_t)len * 8) >> (8 * i));
+        uint32_t w[16], a = h[0], bb = h[1], c = h[2], d = h[3];
+        for (int i = 0; i < 16; ++i)
+            w[i] = blk[4 * i] | blk[4 * i + 1] << 8 | blk[4 * i + 2] << 16 | (uint32_t)blk[4 * i + 3] << 24;
+        for (int i = 0; i < 64; ++i) {
+            uint32_t f;
+            int g, r = i / 16;
+            if (r == 0) f = (bb & c) | (~bb & d), g = i;
+            else if (r == 1) f = (d & bb) | (~d & c), g = (5 * i + 1) % 16;
+            else if (r == 2) f = bb ^ c ^ d, g = (3 * i + 5) % 16;
+            else f = c ^ (bb | ~d), g = (7 * i) % 16;
+            uint32_t t = a + f + K[i] + w[g], s = R[r * 4 + i % 4];
+            a = d, d = c, c = bb;
+            bb += (t << s) | (t >> (32 - s));
+        }
+        h[0] += a, h[1] += bb, h[2] += c, h[3] += d;
+    }
+    for (int i = 0; i < 16; ++i) sprintf(out + 2 * i, "%02x", (unsigned)((h[i / 4] >> (8 * (i % 4))) & 0xff));
+}
+
+// ---- values that a script puts into a form before it submits it ----
+// MikroTik hotspot with a built-in account ("free Wi-Fi" button):
+//   document.sendin.password.value = hexMD5('\032' + "user" + '\000\352...');
+// Only literal strings joined with +, optionally inside hexMD5(), are understood.
+
+static bool is_ident(char ch) { return isalnum((unsigned char)ch) || ch == '_' || ch == '$'; }
+
+// Identifier at *pp into out (empty when there is none).
+static void js_ident(const char **pp, const char *end, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (; *pp < end && is_ident(**pp); ++*pp)
+        if (n + 1 < cap) out[n++] = **pp;
+    out[n] = 0;
+}
+
+static void js_space(const char **pp, const char *end)
+{
+    while (*pp < end && isspace((unsigned char)**pp)) ++*pp;
+}
+
+// One quoted JS string literal at *pp, appended as bytes (char codes mod 256) to out.
+static bool js_string(const char **pp, const char *end, uint8_t *out, size_t *len, size_t cap)
+{
+    const char *p = *pp;
+    if (p >= end || (*p != '"' && *p != '\'')) return false;
+    char q = *p++;
+    for (; p < end && *p != q; ++p) {
+        unsigned v = (unsigned char)*p;
+        if (*p == '\n') return false;
+        if (*p == '\\') {
+            if (++p >= end) return false;
+            v = (unsigned char)*p;
+            if (*p >= '0' && *p <= '7') { // legacy octal escape, up to 3 digits, at most \377
+                v = 0;
+                for (int i = 0; i < 3 && p < end && *p >= '0' && *p <= '7' && v * 8 + (*p - '0') <= 0377; ++i)
+                    v = v * 8 + (*p++ - '0');
+                --p;
+            } else if (*p == 'x' || *p == 'u') {
+                int digits = *p == 'x' ? 2 : 4;
+                char hex[5] = "";
+                if (end - p <= digits) return false;
+                memcpy(hex, p + 1, digits);
+                char *e;
+                v = (unsigned)strtoul(hex, &e, 16) & 0xff;
+                if (e != hex + digits) return false;
+                p += digits;
+            } else {
+                const char *from = "nrtbfv", *to = "\n\r\t\b\f\v";
+                const char *m = strchr(from, *p);
+                if (m) v = (unsigned char)to[m - from];
+            }
+        }
+        if (*len >= cap) return false;
+        out[(*len)++] = (uint8_t)v;
+    }
+    if (p >= end) return false;
+    *pp = p + 1;
+    return true;
+}
+
+// 'a' + "b" + ... or hexMD5(that); the result is a C string in out.
+static bool js_value(const char **pp, const char *end, char *out, size_t cap)
+{
+    const char *p = *pp;
+    bool md5 = false;
+    js_space(&p, end);
+    if ((size_t)(end - p) > 7 && (!strncmp(p, "hexMD5", 6) || !strncmp(p, "hex_md5", 7))) {
+        p += p[3] == '_' ? 7 : 6;
+        js_space(&p, end);
+        if (p >= end || *p++ != '(') return false;
+        md5 = true;
+    }
+    uint8_t bytes[JS_BYTES];
+    size_t len = 0;
+    for (;;) {
+        js_space(&p, end);
+        if (p < end && (isdigit((unsigned char)*p) || *p == '-')) { // a number literal, e.g. buttonClicked = 4
+            for (; p < end && (isdigit((unsigned char)*p) || *p == '-' || *p == '.'); ++p) {
+                if (len >= sizeof(bytes)) return false;
+                bytes[len++] = (uint8_t)*p;
+            }
+        } else if (!js_string(&p, end, bytes, &len, sizeof(bytes))) {
+            return false;
+        }
+        js_space(&p, end);
+        if (p < end && *p == '+') {
+            ++p;
+            continue;
+        }
+        break;
+    }
+    if (md5) {
+        if (p >= end || *p++ != ')') return false;
+        if (cap < 33) return false;
+        md5_hex(bytes, len, out);
+    } else {
+        if (len >= cap || memchr(bytes, 0, len)) return false;
+        memcpy(out, bytes, len);
+        out[len] = 0;
+    }
+    *pp = p;
+    return true;
+}
+
+// A quoted string (as text) or, with allow_number, a non-negative integer at *pp.
+static bool js_key(const char **pp, const char *end, char *out, size_t cap, bool allow_number)
+{
+    js_space(pp, end);
+    if (allow_number && *pp < end && isdigit((unsigned char)**pp)) {
+        size_t n = 0;
+        out[n++] = '#';
+        for (; *pp < end && isdigit((unsigned char)**pp); ++*pp)
+            if (n + 1 < cap) out[n++] = **pp;
+        out[n] = 0;
+    } else {
+        uint8_t b[32];
+        size_t len = 0;
+        if (!js_string(pp, end, b, &len, sizeof(b) - 1) || !len || len >= cap || memchr(b, 0, len)) return false;
+        memcpy(out, b, len);
+        out[len] = 0;
+    }
+    js_space(pp, end);
+    return true;
+}
+
+static bool js_char(const char **pp, const char *end, char ch)
+{
+    js_space(pp, end);
+    if (*pp >= end || **pp != ch) return false;
+    ++*pp;
+    js_space(pp, end);
+    return true;
+}
+
+// The element that follows "document.": FORM.FIELD, forms[N|'name'].FIELD, forms.name.FIELD,
+// getElementById('id'). Leaves *pp after it.
+static bool js_element(const char **pp, const char *end, char *form, char *field)
+{
+    char word[32];
+    js_ident(pp, end, word, sizeof(word));
+    if (!strcmp(word, "getElementById")) {
+        char id[31];
+        if (!js_char(pp, end, '(') || !js_key(pp, end, id, sizeof(id), false) || !js_char(pp, end, ')')) return false;
+        strcpy(form, "*");
+        snprintf(field, 32, "#%s", id);
+        return true;
+    }
+    if (!strcmp(word, "forms") && *pp < end && **pp == '[') {
+        ++*pp;
+        if (!js_key(pp, end, form, 32, true) || !js_char(pp, end, ']')) return false;
+    } else {
+        if (!strcmp(word, "forms") && *pp < end && **pp == '.') ++*pp, js_ident(pp, end, word, sizeof(word));
+        if (!word[0]) return false;
+        strcpy(form, word);
+    }
+    if (!js_char(pp, end, '.')) return false;
+    js_ident(pp, end, field, 32);
+    if (!strcmp(field, "elements") && *pp < end && **pp == '[') { // form.elements['x']
+        ++*pp;
+        if (!js_key(pp, end, field, 32, false) || !js_char(pp, end, ']')) return false;
+    }
+    return field[0] != 0;
+}
+
+// Every document.<element>.value = <literal> and .checked = true|false in the page's inline scripts.
+static void find_js_fields(const char *html, const char *end, js_fields_t *js)
+{
+    js->n = 0;
+    for (const char *s = html; js->n < JS_FIELDS && (s = next_tag(s, end, "script"));) {
+        const char *body = tag_end(s, end);
+        if (body < end) ++body;
+        const char *close = find_ci(body, end, "</script");
+        if (!close) close = end;
+        for (const char *p = body; js->n < JS_FIELDS && (p = find_ci(p, close, "document."));) {
+            p += 9;
+            char form[32], field[32], prop[8], value[64];
+            if (!js_element(&p, close, form, field) || !js_char(&p, close, '.')) continue;
+            js_ident(&p, close, prop, sizeof(prop));
+            js_space(&p, close);
+            if (p + 1 >= close || p[0] != '=' || p[1] == '=') continue;
+            ++p;
+            char checked = 0;
+            if (!strcmp(prop, "checked")) {
+                js_space(&p, close);
+                if ((size_t)(close - p) >= 4 && !strncmp(p, "true", 4)) checked = '1';
+                else if ((size_t)(close - p) >= 5 && !strncmp(p, "false", 5)) checked = '0';
+                else continue;
+                value[0] = 0;
+            } else if (strcmp(prop, "value") || !js_value(&p, close, value, sizeof(value))) {
+                continue;
+            }
+            int i = 0;
+            while (i < js->n && (strcmp(js->f[i].form, form) || strcmp(js->f[i].field, field) ||
+                                 !js->f[i].checked != !checked)) ++i;
+            if (i == js->n) ++js->n; // a later assignment to the same field wins
+            snprintf(js->f[i].form, sizeof(js->f[i].form), "%s", form);
+            snprintf(js->f[i].field, sizeof(js->f[i].field), "%s", field);
+            snprintf(js->f[i].value, sizeof(js->f[i].value), "%s", value);
+            js->f[i].checked = checked;
+        }
+        s = close;
+    }
+}
+
+// Script assignment to a field; forms are the names a form goes by (name, id, "#index").
+static int js_lookup(const js_fields_t *js, const char *const forms[3], const char *name, const char *id,
+                     bool checked)
+{
+    for (int i = js ? js->n - 1 : -1; i >= 0; --i) {
+        if (!js->f[i].checked != !checked) continue;
+        const char *ff = js->f[i].form, *fd = js->f[i].field;
+        bool form_ok = !strcmp(ff, "*");
+        for (int k = 0; k < 3 && !form_ok; ++k) form_ok = forms[k][0] && !strcmp(ff, forms[k]);
+        if (form_ok && (fd[0] == '#' ? id[0] && !strcmp(fd + 1, id) : !strcmp(fd, name))) return i;
+    }
+    return -1;
+}
+
 // ---- actions found on a portal page ----
 
-// The form that a user would submit: every field with its default, checkboxes ticked.
-static bool find_form(const char *base, const char *html, const char *end, bool allow_password, request_t *rq)
+// The form that a user would submit: every field with its default, checkboxes ticked, and the
+// values that the page's script puts in. With scripted_only, just a form the script fills in.
+static bool find_form(const char *base, const char *html, const char *end, bool allow_password,
+                      const js_fields_t *js, bool scripted_only, request_t *rq)
 {
+    int index = -1;
     for (const char *f = html; (f = next_tag(f, end, "form"));) {
         const char *fe = tag_end(f, end);
         const char *close = find_ci(fe, end, "</form");
         if (!close) close = end;
-        char action[URL_MAX] = "", method[8] = "get", buf[256], name[128], radios[256] = "";
-        bool has_password = false, submitted = false, ok = true;
+        char action[URL_MAX] = "", method[8] = "get", buf[256], name[128], radios[256] = "", id[32];
+        char fname[32] = "", fid[32] = "", fidx[16];
+        const char *const forms[3] = {fname, fid, fidx};
+        bool has_password = false, submitted = false, ok = true, scripted_form = false;
+        get_attr(f, fe, "name", fname, sizeof(fname));
+        get_attr(f, fe, "id", fid, sizeof(fid));
+        snprintf(fidx, sizeof(fidx), "#%d", ++index);
         get_attr(f, fe, "action", action, sizeof(action));
         get_attr(f, fe, "method", method, sizeof(method));
         char *data = rq->post;
@@ -229,6 +511,11 @@ static bool find_form(const char *base, const char *html, const char *end, bool 
             if (input && !strcasecmp(type, "password")) has_password = true;
             if (!get_attr(t, te, "name", name, sizeof(name)) || !name[0]) continue;
             if (!get_attr(t, te, "value", buf, sizeof(buf))) buf[0] = 0;
+            if (!get_attr(t, te, "id", id, sizeof(id))) id[0] = 0;
+            int sv = js_lookup(js, forms, name, id, false), sc = js_lookup(js, forms, name, id, true);
+            if (sv >= 0 && !select) snprintf(buf, sizeof(buf), "%s", js->f[sv].value);
+            if (sv >= 0 || sc >= 0) scripted_form = true;
+            bool unchecked = sc >= 0 && js->f[sc].checked == '0';
             if (select) {
                 buf[0] = 0;
                 const char *se = find_ci(te, close, "</select");
@@ -252,7 +539,7 @@ static bool find_form(const char *base, const char *html, const char *end, bool 
                 if (!submitted) ok = form_add(data, POST_MAX, name, buf);
                 submitted = true;
             } else if (!strcasecmp(type, "checkbox")) {
-                ok = form_add(data, POST_MAX, name, buf[0] ? buf : "on");
+                if (!unchecked) ok = form_add(data, POST_MAX, name, buf[0] ? buf : "on");
             } else if (!strcasecmp(type, "radio")) {
                 char key[132];
                 snprintf(key, sizeof(key), "|%s|", name);
@@ -263,7 +550,7 @@ static bool find_form(const char *base, const char *html, const char *end, bool 
                 ok = form_add(data, POST_MAX, name, buf); // hidden, text, password, email, ...
             }
         }
-        if (!ok || (has_password && !allow_password)) {
+        if (!ok || (has_password && !allow_password) || (scripted_only && !scripted_form)) {
             f = close;
             continue;
         }
@@ -343,10 +630,52 @@ static bool find_meta_refresh(const char *base, const char *html, const char *en
     return false;
 }
 
-// A link that looks like the way in (MikroTik trial: login?...&username=T-<MAC>).
+// Value of the query parameter `name` of url, percent-decoded; false when missing, empty or too long.
+static bool query_param(const char *url, const char *name, char *out, size_t cap)
+{
+    size_t n = strlen(name);
+    const char *p = strchr(url, '?');
+    for (; p && *p; p = strchr(p, '&')) {
+        ++p;
+        if (strncmp(p, name, n) || p[n] != '=') continue;
+        size_t o = 0;
+        for (p += n + 1; *p && *p != '&' && *p != '#'; ++p) {
+            if (o + 1 >= cap) return false;
+            if (*p == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2])) {
+                char h[3] = {p[1], p[2], 0};
+                out[o++] = (char)strtol(h, NULL, 16);
+                p += 2;
+            } else {
+                out[o++] = *p == '+' ? ' ' : *p;
+            }
+        }
+        out[o] = 0;
+        return o > 0;
+    }
+    return false;
+}
+
+// Cisco Meraki click-through: the splash page URL carries base_grant_url, and opening
+// base_grant_url?continue_url=... grants the access, whatever the splash page itself shows.
+static bool find_meraki_grant(const char *url, request_t *rq)
+{
+    char grant[URL_MAX], cont[URL_MAX];
+    if (!query_param(url, "base_grant_url", grant, sizeof(grant))) return false;
+    if (strncasecmp(grant, "http://", 7) && strncasecmp(grant, "https://", 8)) return false;
+    if (!query_param(url, "user_continue_url", cont, sizeof(cont))) snprintf(cont, sizeof(cont), "%s", PROBE_DEFAULT);
+    rq->post[0] = 0; // scratch for the encoded parameter
+    bool ok = form_add(rq->post, POST_MAX, "continue_url", cont) &&
+              (size_t)snprintf(rq->url, sizeof(rq->url), "%s%c%s", grant, strchr(grant, '?') ? '&' : '?', rq->post) <
+                  sizeof(rq->url);
+    rq->post[0] = 0;
+    rq->is_post = false;
+    return ok;
+}
+
+// A link that looks like the way in (MikroTik trial: login?...&username=T-<MAC>, Meraki: .../grant?continue_url=).
 static bool find_login_link(const char *base, const char *html, const char *end, request_t *rq)
 {
-    static const char *const words[] = {"login", "accept", "agree", "connect", "continue"};
+    static const char *const words[] = {"login", "accept", "agree", "connect", "continue", "grant"};
     char href[URL_MAX];
     for (const char *a = html; (a = next_tag(a, end, "a")); ++a) {
         const char *ae = tag_end(a, end);
@@ -560,9 +889,14 @@ static bool find_action(ctx_t *c, const char *base)
 {
     const char *html = c->body, *end = html + strlen(html);
     request_t *rq = &c->next;
-    return find_form(base, html, end, false, rq) || find_js_redirect(base, html, end, rq) ||
+    js_fields_t *js = &c->js;
+    if (find_meraki_grant(base, rq)) return true;
+    find_js_fields(html, end, js);
+    // a form that the page fills in itself (and usually submits on load) comes first
+    return (js->n && find_form(base, html, end, true, js, true, rq)) ||
+           find_form(base, html, end, false, js, false, rq) || find_js_redirect(base, html, end, rq) ||
            find_meta_refresh(base, html, end, rq) || find_login_link(base, html, end, rq) ||
-           find_form(base, html, end, true, rq);
+           find_form(base, html, end, true, js, false, rq);
 }
 
 static void set_probe(request_t *rq, const char *probe)
@@ -644,9 +978,11 @@ portal_result_t portal_check(const portal_io_t *io, char *detail, size_t detail_
                 snprintf(detail, detail_size, "Bad redirect");
                 break;
             }
-            snprintf(rq->url, sizeof(rq->url), "%s", url);
-            rq->is_post = false;
-            rq->post[0] = 0;
+            if (!find_meraki_grant(url, rq)) { // a Meraki splash is skipped: its grant URL is in the redirect
+                snprintf(rq->url, sizeof(rq->url), "%s", url);
+                rq->is_post = false;
+                rq->post[0] = 0;
+            }
             continue;
         }
         if (!saved && io->save_page && *c->body) {

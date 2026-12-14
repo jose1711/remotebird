@@ -217,9 +217,12 @@ Box drawing characters are shown as `+-|`, characters outside ISO 8859-2 without
 **Captive portals:**
 - After every new IP address the device requests `http://connectivitycheck.gstatic.com/generate_204`.
 - If a portal intercepts the request, the device "clicks" for you. It submits the form with its defaults and ticked checkboxes, or follows a JavaScript `location.href`, a meta refresh or a login link. Then it checks the access again.
+- Form fields that the page's script fills in with fixed values are sent with those values: `document.form.field.value = "…"` (also `document.forms[0]…`, `forms['name']…`, `elements['x']`, `getElementById('id')`), numbers, and `.checked = true/false`. This covers MikroTik hotspots with a built-in account, whose password the script hashes with `hexMD5(…)` (CHAP).
+- Cisco Meraki click-through splash pages: the device opens the `base_grant_url` from the splash URL directly, so the splash page itself does not matter.
 - The display shows **PORTAL ACCEPTED** or **PORTAL NOT PASSED**. The first portal page is saved to `PORTAL.HTM`.
 - While the relay is down, the check is repeated every minute.
-- Portals over HTTPS, and portals that need a password, an SMS code, a social login or script logic, are not supported.
+- Portal pages over HTTPS are fetched without verifying the certificate (portals often use self-signed ones).
+- Portals that need a password, an SMS code, a social login or other script logic are not supported.
 
 ## Troubleshooting
 
