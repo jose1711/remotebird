@@ -4,7 +4,8 @@
 
 RemoteBird turns the Cardputer ADV (ESP32-S3, 240×135 display, built-in keyboard) into a pocket
 remote-access terminal. The device joins your NetBird network as a regular peer and can open VNC
-desktops and SSH shells on other peers, with no port forwarding or public IP.
+desktops and SSH shells on other peers, with no port forwarding or public IP. Hosts outside the NetBird
+network (in your LAN, routers, IP KVMs, NAS) are reached directly over Wi-Fi.
 
 > **Cardputer ADV only.** The keyboard driver is written for the ADV's TCA8418 controller; the original
 > Cardputer has a different keyboard and is not supported.
@@ -30,6 +31,8 @@ The screenshots are rendered on a PC by the firmware's own drawing code (`tools/
 
 - **NetBird peer** built on [netbird-lite](https://github.com/insight-it-gmbh/netbird-esp32): WireGuard
   through the NetBird relay, inbound firewall from the NetBird access policies.
+- **Direct connections:** VNC and SSH to addresses outside the NetBird network go over Wi-Fi, also while the
+  relay is down (see [Direct connections](#direct-connections)).
 - **VNC viewer** (RFB 3.8; ZRLE, Hextile, Raw) without a framebuffer, so tiles are drawn straight to the display:
   - zoom levels 1:1 and 2:1, plus a 4:1 overview while Alt+Tab is held;
   - minimap that shows where the content is, view that follows typing, mouse mode;
@@ -137,9 +140,24 @@ Fn+1 … Fn+0, Fn+-, Fn+= are F1 … F12.
 | Key | Action |
 |---|---|
 | W | Wi-Fi networks: scan, choose and save (also while the relay is not up yet) |
-| V | VNC; the address comes from `VNC.TXT`, the password is asked once per boot (kept in RAM only) |
-| S | SSH to the target from `SSH.TXT` |
-| P | peer list: name, NetBird IP, tunnel state (`*` = WireGuard up); **V**/**S** connect to the selected peer |
+| V | VNC; the address comes from `VNC.TXT`, the password is asked once per boot (kept in RAM only). Works as soon as Wi-Fi is up |
+| S | SSH to the target from `SSH.TXT`. Works as soon as Wi-Fi is up |
+| P | peer list (needs the relay): name, NetBird IP, tunnel state (`*` = WireGuard up); **V**/**S** connect to the selected peer |
+
+### Direct connections
+
+An address inside the NetBird subnet always goes through the tunnel. Any other address is reached directly
+over Wi-Fi, so VNC and SSH work for hosts in your LAN, and also when NetBird is down (wrong management URL,
+relay unreachable). Addresses in `100.64.0.0/10` that the tunnel does not serve fail with
+`Tunnel unavailable`: they are never sent over Wi-Fi.
+
+- **VNC is not encrypted outside the tunnel.** Before the first direct connection to a host the device shows
+  `VNC NOT ENCRYPTED`; **Enter** continues, **Esc** goes back. During the session the labels at the top get a
+  `!` prefix. Use it only on networks you trust.
+- SSH is encrypted and needs no warning.
+- `known_hosts` entries are stored as `ip:port`, so a LAN host whose DHCP address changes may report a
+  changed host key.
+- A LAN that itself uses `100.64.0.0/10` (for example Tailscale on the router) cannot be reached directly.
 
 ### VNC
 
