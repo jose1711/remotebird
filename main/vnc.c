@@ -126,7 +126,7 @@ const char *vnc_connect(const char *endpoint, const char *password, bool (*onlin
 {
     session_t s = {.fd = -1, .online = online};
     session_stats_start(); // also counts a failed connection attempt
-    const char *error = wg_tcp_connect(endpoint, 5900, &s.fd);
+    const char *error = wg_tcp_connect(endpoint, 5900, &s.fd, NULL);
     if (error) return error;
     rfb_io_t io = {io_recv, io_send, io_draw, io_key, vnc_encrypt, &s, RFB_ENC_ALL, io_label, &colour_mode, io_now_ms, &subpixel, io_subpixel_chosen, io_mouse_mode};
     ESP_LOGI("vnc", "free heap %u, largest block %u", (unsigned)esp_get_free_heap_size(),

@@ -133,7 +133,7 @@ const char *ssh_app_run(const char *target, const char *password, const uint8_t 
     if (!strchr(a.hostport, ':')) strlcat(a.hostport, ":22", sizeof(a.hostport));
     status_display3("SSH", a.hostport, "Connecting");
     session_stats_start(); // also counts a failed connection attempt
-    const char *error = wg_tcp_connect(a.hostport, 22, &a.fd);
+    const char *error = wg_tcp_connect(a.hostport, 22, &a.fd, NULL);
     if (error) return error;
     a.term = term_new(draw_row, &a);
     if (!a.term) {

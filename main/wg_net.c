@@ -9,16 +9,30 @@
 #include "lwip/sockets.h"
 #include "lwip/tcpip.h"
 
+struct wg_info {
+    struct ifreq device; // ifr_name stays empty without a NetBird interface
+    uint32_t ip, mask;   // host byte order
+};
+
+// Runs in the tcpip thread: the netif fields may only be read there.
 static void find_wireguard(void *arg)
 {
-    struct ifreq *device = arg;
+    struct wg_info *w = arg;
     struct netif *iface;
     NETIF_FOREACH(iface) {
         if (iface->name[0] == 'w' && iface->name[1] == 'g' && netif_is_up(iface)) {
-            netif_index_to_name(netif_get_index(iface), device->ifr_name);
+            netif_index_to_name(netif_get_index(iface), w->device.ifr_name);
+            w->ip = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(iface)));
+            w->mask = lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(iface)));
             return;
         }
     }
+}
+
+static bool wg_lookup(struct wg_info *w)
+{
+    *w = (struct wg_info){0};
+    return tcpip_callback_wait(find_wireguard, w) == ERR_OK;
 }
 
 static bool parse_endpoint(const char *endpoint, uint16_t default_port, struct sockaddr_in *addr)
@@ -50,18 +64,30 @@ static int wait_fd(int fd, bool writing, int timeout_ms)
     return select(fd + 1, writing ? NULL : &fds, writing ? &fds : NULL, NULL, &tv);
 }
 
-const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd_out)
+bool wg_endpoint_path(const char *endpoint, net_path_t *path)
+{
+    struct sockaddr_in addr;
+    struct wg_info w;
+    if (!parse_endpoint(endpoint, 0, &addr) || !wg_lookup(&w)) return false;
+    *path = net_classify(lwip_ntohl(addr.sin_addr.s_addr), w.ip, w.mask);
+    return true;
+}
+
+const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd_out, net_path_t *path_out)
 {
     struct sockaddr_in addr;
     if (!parse_endpoint(endpoint, default_port, &addr)) return "Invalid IP:port";
-    struct ifreq device = {0};
-    if (tcpip_callback_wait(find_wireguard, &device) != ERR_OK || !device.ifr_name[0]) return "Tunnel unavailable";
+    struct wg_info w;
+    if (!wg_lookup(&w)) return "Tunnel unavailable";
+    net_path_t path = net_classify(lwip_ntohl(addr.sin_addr.s_addr), w.ip, w.mask);
+    if (path == NET_PATH_BLOCKED) return "Tunnel unavailable"; // never over Wi-Fi: no socket, no SYN
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return "No TCP socket";
     int flags = fcntl(fd, F_GETFL, 0), nodelay = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-    if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &device, sizeof(device)) == 0 && flags >= 0 &&
-        fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
+    // NetBird hosts are bound to the tunnel; other hosts follow the default route (Wi-Fi).
+    if ((path != NET_PATH_TUNNEL || setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, &w.device, sizeof(w.device)) == 0) &&
+        flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0) {
         int rc = connect(fd, (const struct sockaddr *)&addr, sizeof(addr));
         if (rc < 0 && errno == EINPROGRESS && wait_fd(fd, true, 15000) > 0) {
             int err = 0;
@@ -71,6 +97,7 @@ const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd_
         }
         if (rc == 0) {
             *fd_out = fd;
+            if (path_out) *path_out = path;
             return NULL;
         }
     }
