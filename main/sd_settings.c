@@ -293,6 +293,7 @@ sd_settings_result_t load_sd_settings(netbird_settings_t *settings)
         if (peers) {
             size_t n = fread(settings->peers, 1, sizeof(settings->peers) - 1, peers);
             settings->peers[n] = 0;
+            if (!strncmp(settings->peers, "\xEF\xBB\xBF", 3)) memmove(settings->peers, settings->peers + 3, n - 2); // BOM
             fclose(peers);
         }
         if (read_setting(DIR "/SUBPIX.TXT", settings->subpixel, sizeof(settings->subpixel)) != ESP_OK)

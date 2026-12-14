@@ -700,15 +700,19 @@ void app_main(void)
                 whitelist[whitelist_count++][len] = 0;
             }
         }
-        char *save = NULL;
-        for (char *line = strtok_r(settings.peers, "\r\n", &save); line && whitelist_count < NBL_MAX_PREFERRED;
-             line = strtok_r(NULL, "\r\n", &save)) {
+        if (strlen(settings.peers) == sizeof(settings.peers) - 1)
+            ESP_LOGW(TAG, "PEERS.TXT is longer than %u bytes: the rest is ignored", (unsigned)(sizeof(settings.peers) - 1));
+        char *save = NULL, *line = strtok_r(settings.peers, "\r\n", &save);
+        for (; line && whitelist_count < NBL_MAX_PREFERRED; line = strtok_r(NULL, "\r\n", &save)) {
             line[strcspn(line, "#")] = 0;
             while (*line == ' ' || *line == '\t') ++line;
             size_t n = strlen(line);
-            while (n && (line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
+            while (n && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '.')) line[--n] = 0; // also "name."
             if (n && n < sizeof(whitelist[0])) memcpy(whitelist[whitelist_count++], line, n + 1);
         }
+        if (line) ESP_LOGW(TAG, "Peer whitelist is limited to %d entries: the rest of PEERS.TXT is ignored", NBL_MAX_PREFERRED);
+        if (whitelist_count > CONFIG_NBL_MAX_PEERS)
+            ESP_LOGW(TAG, "Peer whitelist has %u entries but only %d peers fit", (unsigned)whitelist_count, CONFIG_NBL_MAX_PEERS);
         for (size_t i = 0; i < whitelist_count; ++i) whitelist_ptr[i] = whitelist[i];
     }
     const nbl_config_t cfg = {
