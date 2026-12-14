@@ -181,19 +181,22 @@ static char vnc_direct_ack[64];  // the direct (unencrypted) endpoint that the u
 static bool vnc_password_known, vnc_resume;
 
 // The latest warnings, errors and session events for the home screen, newest last.
-enum { RECENT_LINES = 5, RECENT_LEN = 35 };
+enum { RECENT_LINES = 5, RECENT_LEN = 36 }; // the first character is the level
 static char recent[RECENT_LINES][RECENT_LEN];
 static portMUX_TYPE recent_lock = portMUX_INITIALIZER_UNLOCKED;
 
-static void recent_add(const char *text)
+static void recent_add(char level, const char *text)
 {
     char line[RECENT_LEN];
     size_t n = strcspn(text, "\r\n\033");
-    if (n >= sizeof(line)) n = sizeof(line) - 1;
-    memcpy(line, text, n);
+    if (!n) return;
+    if (n >= sizeof(line) - 1) n = sizeof(line) - 2;
+    line[0] = level;
+    memcpy(line + 1, text, n);
+    n += 1;
     line[n] = 0;
     portENTER_CRITICAL(&recent_lock);
-    if (n && strcmp(recent[RECENT_LINES - 1], line)) { // a repeated line is shown once
+    if (strcmp(recent[RECENT_LINES - 1], line)) { // a repeated line is shown once
         memmove(recent[0], recent[1], sizeof(recent) - sizeof(recent[0]));
         memcpy(recent[RECENT_LINES - 1], line, n + 1);
     }
@@ -212,7 +215,7 @@ static int log_hook(const char *fmt, va_list args)
     if (*p == '\033' && strchr(p, 'm')) p = strchr(p, 'm') + 1; // colour code
     if ((p[0] == 'W' || p[0] == 'E') && p[1] == ' ' && p[2] == '(') {
         const char *close = strstr(p, ") ");
-        if (close) recent_add(close + 2);
+        if (close) recent_add(p[0], close + 2);
     }
     return vprintf(fmt, args);
 }
@@ -231,7 +234,7 @@ static void log_event(const char *what, const char *detail)
     sd_log(line);
     char brief[RECENT_LEN + 8];
     snprintf(brief, sizeof(brief), "%s: %s", what, detail);
-    recent_add(brief);
+    recent_add('I', brief);
 }
 
 static bool stop_requested(void)
@@ -261,7 +264,7 @@ static void home_screen(const nbl_status_t *status, const char *ssid)
     memcpy(tail, recent, sizeof(tail));
     portEXIT_CRITICAL(&recent_lock);
     for (int i = 0; i < RECENT_LINES; ++i) log[i] = tail[i];
-    display_home(status->relay_up ? "ONLINE" : connection_phase(status), ssid, lan[0] ? lan : "-",
+    display_home(status->relay_up, status->relay_up ? "ONLINE" : connection_phase(status), ssid, lan[0] ? lan : "-",
                  status->ip[0] ? status->ip : "-",
                  status->relay_up ? "V:VNC S:SSH P:PEERS W:WI-FI" : "V:VNC S:SSH W:WI-FI", log, RECENT_LINES);
 }

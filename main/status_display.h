@@ -13,8 +13,8 @@ void display_error(const char *heading, const char *message);
 
 void status_display3(const char *heading, const char *detail, const char *hint);
 // Home screen: status lines, the keys and up to 5 log lines (see status_display.c).
-void display_home(const char *heading, const char *ssid, const char *lan, const char *nb, const char *hint,
-                  const char *const *log, int nlog);
+void display_home(bool online, const char *heading, const char *ssid, const char *lan, const char *nb,
+                  const char *hint, const char *const *log, int nlog);
 void display_label(const char *text);
 #include "term.h"
 #include "fonts.h"

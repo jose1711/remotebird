@@ -65,22 +65,46 @@ static void render(const char *heading, const char *detail, const char *hint)
     render4("REMOTEBIRD", heading, detail, hint);
 }
 
-// Home screen in the 7x13 font (34 columns, 10 rows): heading, Wi-Fi, LAN and NetBird lines, the keys,
-// then the latest log lines (oldest first, "" = empty).
-void display_home(const char *heading, const char *ssid, const char *lan, const char *nb, const char *hint,
-                  const char *const *log, int nlog)
+#define RGB565(r, g, b) ((uint16_t)((((r) >> 3) << 11) | (((g) >> 2) << 5) | ((b) >> 3)))
+
+// A line of text in the given font; the first label_len characters get label_fg.
+static void colored_line(const font_t *font, int row, const char *text, int label_len, uint16_t label_fg, uint16_t fg,
+                         uint16_t bg)
+{
+    term_cell_t cells[TERM_COLS];
+    int cols = WIDTH / font->width < TERM_COLS ? WIDTH / font->width : TERM_COLS;
+    bool end = false;
+    for (int i = 0; i < cols; ++i) {
+        char ch = end ? ' ' : text[i];
+        if (!ch) end = true, ch = ' ';
+        if (ch < 32 || ch > 126) ch = '?';
+        cells[i] = (term_cell_t){(uint8_t)ch, 0, i < label_len ? label_fg : fg, bg};
+    }
+    display_term_row(row, cells, cols, -1, font);
+}
+
+// Home screen in the 7x13 font (34 columns, 10 rows): heading (green when NetBird is online, amber
+// otherwise), Wi-Fi, LAN and NetBird lines, the keys, then the latest log lines, oldest first. A log
+// line starts with its level: 'E' red, 'W' yellow, anything else grey-green; "" = empty.
+void display_home(bool online, const char *heading, const char *ssid, const char *lan, const char *nb,
+                  const char *hint, const char *const *log, int nlog)
 {
     const font_t *f = &font_7x13;
+    const uint16_t white = 0xffff, label = RGB565(0, 200, 220);
     char line[48];
-    display_text_line_font(f, 0, heading, true);
+    colored_line(f, 0, heading, 0, 0, 0, online ? RGB565(0, 170, 80) : RGB565(230, 140, 0));
     snprintf(line, sizeof(line), "WIFI %s", ssid);
-    display_text_line_font(f, 1, line, false);
+    colored_line(f, 1, line, 5, label, white, 0);
     snprintf(line, sizeof(line), "LAN  %s", lan);
-    display_text_line_font(f, 2, line, false);
+    colored_line(f, 2, line, 5, label, white, 0);
     snprintf(line, sizeof(line), "NB   %s", nb);
-    display_text_line_font(f, 3, line, false);
-    display_text_line_font(f, 4, hint, true);
-    for (int i = 0; i < 5; ++i) display_text_line_font(f, 5 + i, i < nlog ? log[i] : "", false);
+    colored_line(f, 3, line, 5, label, white, 0);
+    colored_line(f, 4, hint, 0, 0, white, RGB565(0, 60, 150));
+    for (int i = 0; i < 5; ++i) {
+        const char *entry = i < nlog && log[i][0] ? log[i] : " ";
+        uint16_t color = entry[0] == 'E' ? RGB565(255, 90, 90) : entry[0] == 'W' ? RGB565(255, 210, 60) : RGB565(150, 200, 150);
+        colored_line(f, 5 + i, entry + 1, 0, 0, color, 0);
+    }
     display_term_clear_bottom(10 * f->height);
 }
 
