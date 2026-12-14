@@ -686,10 +686,37 @@ void app_main(void)
         ESP_LOGW(TAG, "Configure the NetBird HTTPS management URL in menuconfig > RemoteBird");
         return;
     }
+    // The device handles at most 8 peers of the network map: the VNC and SSH hosts and the peers listed in
+    // PEERS.TXT (IP or name per line, # starts a comment) always get a slot.
+    static char whitelist[NBL_MAX_PREFERRED][48];
+    static const char *whitelist_ptr[NBL_MAX_PREFERRED];
+    size_t whitelist_count = 0;
+    {
+        const char *hosts[2] = {settings.vnc_host, strchr(settings.ssh_target, '@') ? strchr(settings.ssh_target, '@') + 1 : settings.ssh_target};
+        for (int i = 0; i < 2; ++i) {
+            size_t len = strcspn(hosts[i], ":");
+            if (len && len < sizeof(whitelist[0])) {
+                memcpy(whitelist[whitelist_count], hosts[i], len);
+                whitelist[whitelist_count++][len] = 0;
+            }
+        }
+        char *save = NULL;
+        for (char *line = strtok_r(settings.peers, "\r\n", &save); line && whitelist_count < NBL_MAX_PREFERRED;
+             line = strtok_r(NULL, "\r\n", &save)) {
+            line[strcspn(line, "#")] = 0;
+            while (*line == ' ' || *line == '\t') ++line;
+            size_t n = strlen(line);
+            while (n && (line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = 0;
+            if (n && n < sizeof(whitelist[0])) memcpy(whitelist[whitelist_count++], line, n + 1);
+        }
+        for (size_t i = 0; i < whitelist_count; ++i) whitelist_ptr[i] = whitelist[i];
+    }
     const nbl_config_t cfg = {
         .management_url = settings.management_url,
         .setup_key = settings.setup_key,
         .hostname = "remotebird",
+        .preferred_peers = whitelist_ptr,
+        .n_preferred_peers = whitelist_count,
         .fallback_private_key = settings.has_sd_identity ? settings.sd_identity : NULL,
     };
     bool started = false;

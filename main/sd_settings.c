@@ -288,6 +288,13 @@ sd_settings_result_t load_sd_settings(netbird_settings_t *settings)
             settings->vnc_host[0] = 0;
         if (read_setting(DIR "/SSH.TXT", settings->ssh_target, sizeof(settings->ssh_target)) != ESP_OK)
             settings->ssh_target[0] = 0;
+        settings->peers[0] = 0;
+        FILE *peers = fopen(DIR "/PEERS.TXT", "rb");
+        if (peers) {
+            size_t n = fread(settings->peers, 1, sizeof(settings->peers) - 1, peers);
+            settings->peers[n] = 0;
+            fclose(peers);
+        }
         if (read_setting(DIR "/SUBPIX.TXT", settings->subpixel, sizeof(settings->subpixel)) != ESP_OK)
             settings->subpixel[0] = 0;
         FILE *key = fopen(DIR "/ID_ED25519", "rb");

@@ -48,6 +48,7 @@ typedef struct {
     char key[NBL_NM_KEY_CAP];
     uint32_t ip4; /* overlay address (network byte order): the first IPv4 /32 in allowedIps */
     char name[NBL_NM_NAME_CAP]; /* RemotePeerConfig.fqdn, "" if absent */
+    bool preferred;             /* matches the whitelist */
 } nbl_nm_peer_t;
 
 typedef struct {
@@ -56,6 +57,8 @@ typedef struct {
     int max_peers;
     nbl_acl_rule_t *rules;  /* room for max_rules entries */
     int max_rules;
+    const char (*preferred)[48]; /* whitelist: IPv4 addresses or peer names, may be NULL */
+    int n_preferred;
     const char *own_key;    /* our public key (base64): skipped in the peer list. May be NULL. */
 
     /* Results. NetbirdConfig: */

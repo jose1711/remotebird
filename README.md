@@ -61,6 +61,13 @@ Download from [Releases](https://github.com/jose1711/remotebird/releases):
 On the first start the device asks for the Wi-Fi network, the management URL and the setup key, and saves them to the card.
 You can also prepare the card on a PC with `./deploy.sh --no-build …` (see below) or write the files by hand.
 
+## Peer whitelist (`PEERS.TXT`)
+
+The NetBird client handles at most 8 peers of the network map; with a bigger network the server decides which
+ones, and a host that is not among them is unreachable (`Host is unreachable`). `PEERS.TXT` on the card lists
+peers that always get a slot: one IPv4 address or peer name per line (`homebox` matches `homebox.netbird.example`),
+`#` starts a comment. The hosts in `VNC.TXT` and `SSH.TXT` are always included; others typed on the device are not, so list them here. The remaining slots are filled in the order of the network map.
+
 ## Quick start
 
 1. Build and copy the firmware to the card. In M5Launcher enable USB SD mode, connect the

@@ -144,6 +144,8 @@ static struct {
     uint32_t my_ip;
     uint8_t my_prefix;
     bool ip_set;
+    char preferred[NBL_MAX_PREFERRED][48]; /* nbl_config_t.preferred_peers */
+    int n_preferred;
     nbl_acl_rule_t *acl_pending; /* a rule set nbl_acl_set() refused, retried by tick() */
     int acl_pending_n;
 
@@ -1009,6 +1011,8 @@ static void apply_sync(const uint8_t *pt, size_t len)
     nm->rules = rules;
     nm->max_rules = CONFIG_NBL_MAX_RULES;
     nm->own_key = C.pub_b64;
+    nm->preferred = (const char(*)[48])C.preferred;
+    nm->n_preferred = C.n_preferred;
     if (nbl_netmap_decode(pt, len, nm) < 0) {
         ESP_LOGW(TAG, "Cannot decode SyncResponse: %s", nm->error ? nm->error : "?");
         goto done;
@@ -1284,6 +1288,11 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
     strlcpy(C.mgmt_url, cfg->management_url, sizeof(C.mgmt_url));
     if (cfg->setup_key) {
         strlcpy(C.setup_key, cfg->setup_key, sizeof(C.setup_key));
+    }
+    for (size_t i = 0; cfg->preferred_peers && i < cfg->n_preferred_peers && C.n_preferred < NBL_MAX_PREFERRED; i++) {
+        if (cfg->preferred_peers[i] && cfg->preferred_peers[i][0]) {
+            strlcpy(C.preferred[C.n_preferred++], cfg->preferred_peers[i], sizeof(C.preferred[0]));
+        }
     }
     if (cfg->hostname && cfg->hostname[0]) {
         strlcpy(C.hostname, cfg->hostname, sizeof(C.hostname));

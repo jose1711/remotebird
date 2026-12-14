@@ -48,7 +48,15 @@ typedef struct {
     /** Optional provisioned 32-byte WireGuard private key. An existing NVS identity
      *  takes precedence. With this option the client reads NVS without writing. */
     const uint8_t *fallback_private_key;
+    /** Optional whitelist of peers that must always get a slot when the network map has more peers
+     *  than CONFIG_NBL_MAX_PEERS: IPv4 addresses (a.b.c.d) or peer names, with or without the domain
+     *  ("homebox" matches homebox.netbird.example). Other peers fill the remaining slots. The strings
+     *  are copied (at most NBL_MAX_PREFERRED entries of 47 characters). NULL / 0 = none. */
+    const char *const *preferred_peers;
+    size_t n_preferred_peers;
 } nbl_config_t;
+
+#define NBL_MAX_PREFERRED 16
 
 typedef enum {
     NBL_IDLE = 0,     /* not started, or stopped */

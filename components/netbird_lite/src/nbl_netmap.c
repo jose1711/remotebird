@@ -2,6 +2,7 @@
 #include "nbl_netmap.h"
 
 #include <string.h>
+#include <strings.h>
 
 #include "nbl_mgmt.pb.h"
 #include "pb_decode.h"
@@ -151,6 +152,27 @@ static bool skip_rest(pb_istream_t *s)
     return pb_read(s, NULL, s->bytes_left);
 }
 
+/* Whitelist entry: an IPv4 address, or a peer name ("homebox" matches "homebox.netbird.example"). */
+static bool is_preferred(const nbl_netmap_t *nm, uint32_t ip4, const char *fqdn)
+{
+    for (int i = 0; i < nm->n_preferred; i++) {
+        const char *e = nm->preferred[i];
+        uint32_t ip;
+        int pfx;
+        if (nbl_nm_parse_ip4(e, &ip, &pfx)) {
+            if (ip == ip4) {
+                return true;
+            }
+            continue;
+        }
+        size_t n = strlen(e);
+        if (n && !strncasecmp(fqdn, e, n) && (fqdn[n] == 0 || fqdn[n] == '.')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool cb_remote_peer(pb_istream_t *s, const pb_field_t *f, void **arg)
 {
     (void)f;
@@ -211,11 +233,23 @@ static bool cb_remote_peer(pb_istream_t *s, const pb_field_t *f, void **arg)
             return true; /* listed twice */
         }
     }
+    bool preferred = is_preferred(nm, pc.ip4, pc.fqdn);
+    nbl_nm_peer_t *p = NULL;
     if (nm->n_peers < nm->max_peers) {
-        nbl_nm_peer_t *p = &nm->peers[nm->n_peers++];
+        p = &nm->peers[nm->n_peers++];
+    } else if (preferred) { /* the table is full: a whitelisted peer replaces one that is not */
+        for (int i = nm->n_peers - 1; i >= 0; i--) {
+            if (!nm->peers[i].preferred) {
+                p = &nm->peers[i];
+                break;
+            }
+        }
+    }
+    if (p) {
         memcpy(p->key, pc.key, sizeof(p->key));
         p->ip4 = pc.ip4;
         strlcpy(p->name, pc.fqdn, sizeof(p->name));
+        p->preferred = preferred;
     }
     return true;
 }
@@ -447,7 +481,11 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     nbl_acl_rule_t *rules = nm->rules;
     int max_rules = rules ? nm->max_rules : 0;
     const char *own_key = nm->own_key;
+    const char (*preferred)[48] = nm->preferred;
+    int n_preferred = nm->n_preferred;
     memset(nm, 0, sizeof(*nm));
+    nm->preferred = preferred;
+    nm->n_preferred = n_preferred;
     nm->peers = peers;
     nm->max_peers = max_peers;
     nm->rules = rules;
