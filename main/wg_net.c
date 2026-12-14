@@ -4,7 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_timer.h"
+#include <strings.h>
 #include "lwip/inet.h"
+#include "lwip/netdb.h"
+#include "netbird_lite.h"
 #include "lwip/netif.h"
 #include "lwip/sockets.h"
 #include "lwip/tcpip.h"
@@ -35,24 +38,47 @@ static bool wg_lookup(struct wg_info *w)
     return tcpip_callback_wait(find_wireguard, w) == ERR_OK;
 }
 
-static bool parse_endpoint(const char *endpoint, uint16_t default_port, struct sockaddr_in *addr)
+// IPv4 of a NetBird peer by its name: "homebox" or the full "homebox.netbird.example".
+static bool peer_by_name(const char *host, struct in_addr *out)
 {
-    char ip[16];
+    nbl_peer_info_t peers[8];
+    int n = nbl_get_peers(peers, 8);
+    size_t len = strlen(host);
+    for (int i = 0; i < n; ++i) {
+        const char *name = peers[i].name;
+        size_t shortlen = strcspn(name, ".");
+        if (shortlen && ((strlen(name) == len && !strcasecmp(name, host)) ||
+                         (shortlen == len && !strncasecmp(name, host, len))))
+            return inet_pton(AF_INET, peers[i].ip, out) == 1;
+    }
+    return false;
+}
+
+// "host[:port]": an IPv4 address, a NetBird peer name or a name that the Wi-Fi network's DNS knows.
+// Returns NULL, or an error. A DNS lookup cannot be interrupted and may take several seconds.
+static const char *resolve_endpoint(const char *endpoint, uint16_t default_port, struct sockaddr_in *addr)
+{
+    char host[64];
     size_t len = strcspn(endpoint, ":");
-    if (!len || len >= sizeof(ip)) return false;
-    memcpy(ip, endpoint, len);
-    ip[len] = 0;
+    if (!len || len >= sizeof(host) || strspn(endpoint, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") < len)
+        return "Invalid host:port";
+    memcpy(host, endpoint, len);
+    host[len] = 0;
     *addr = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(default_port)};
-    if (inet_pton(AF_INET, ip, &addr->sin_addr) != 1) return false;
     if (endpoint[len]) {
         const char *port = endpoint + len + 1;
         size_t digits = strspn(port, "0123456789");
-        if (!digits || digits > 5 || port[digits]) return false;
+        if (!digits || digits > 5 || port[digits]) return "Invalid host:port";
         unsigned long value = strtoul(port, NULL, 10);
-        if (!value || value > 65535) return false;
+        if (!value || value > 65535) return "Invalid host:port";
         addr->sin_port = htons(value);
     }
-    return true;
+    if (inet_pton(AF_INET, host, &addr->sin_addr) == 1 || peer_by_name(host, &addr->sin_addr)) return NULL;
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *ai = NULL;
+    if (getaddrinfo(host, NULL, &hints, &ai) || !ai) return "Unknown host";
+    addr->sin_addr = ((struct sockaddr_in *)ai->ai_addr)->sin_addr;
+    freeaddrinfo(ai);
+    return NULL;
 }
 
 static int wait_fd(int fd, bool writing, int timeout_ms)
@@ -68,7 +94,7 @@ bool wg_endpoint_path(const char *endpoint, net_path_t *path)
 {
     struct sockaddr_in addr;
     struct wg_info w;
-    if (!parse_endpoint(endpoint, 0, &addr) || !wg_lookup(&w)) return false;
+    if (resolve_endpoint(endpoint, 0, &addr) || !wg_lookup(&w)) return false;
     *path = net_classify(lwip_ntohl(addr.sin_addr.s_addr), w.ip, w.mask);
     return true;
 }
@@ -88,7 +114,8 @@ const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd_
                            net_cancel_fn cancel)
 {
     struct sockaddr_in addr;
-    if (!parse_endpoint(endpoint, default_port, &addr)) return "Invalid IP:port";
+    const char *bad = resolve_endpoint(endpoint, default_port, &addr);
+    if (bad) return bad;
     struct wg_info w;
     if (!wg_lookup(&w)) return "Tunnel unavailable";
     net_path_t path = net_classify(lwip_ntohl(addr.sin_addr.s_addr), w.ip, w.mask);

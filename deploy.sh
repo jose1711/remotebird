@@ -85,27 +85,25 @@ if [[ $write_key == yes ]]; then
     fi
 fi
 if [[ $write_vnc == yes ]]; then
-    printf 'VNC server in the NetBird network as IP or IP:port (Enter = delete VNC.TXT): ' >&2
+    printf 'VNC server as host or host:port, an IP address or a name (Enter = delete VNC.TXT): ' >&2
     IFS= read -r vnc_host || fail 'Could not read the address.'
     if [[ -n $vnc_host ]]; then
         valid_vnc() {
-            local LC_ALL=C o
-            [[ $1 =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(:([0-9]{1,5}))?$ ]] || return 1
-            for o in 1 2 3 4; do (( 10#${BASH_REMATCH[o]} <= 255 )) || return 1; done
-            [[ -z ${BASH_REMATCH[6]} ]] || (( 10#${BASH_REMATCH[6]} >= 1 && 10#${BASH_REMATCH[6]} <= 65535 ))
+            local LC_ALL=C
+            [[ $1 =~ ^[A-Za-z0-9._-]{1,63}(:([0-9]{1,5}))?$ ]] || return 1
+            [[ -z ${BASH_REMATCH[2]} ]] || (( 10#${BASH_REMATCH[2]} >= 1 && 10#${BASH_REMATCH[2]} <= 65535 ))
         }
-        valid_vnc "$vnc_host" || fail 'Enter an IPv4 address, optionally with a port, e.g. 100.64.1.2:5901.'
+        valid_vnc "$vnc_host" || fail 'Enter an IP address or a name, optionally with a port, e.g. 100.64.1.2:5901.'
     fi
 fi
 if [[ $write_ssh == yes ]]; then
-    printf 'SSH target as user@IP or user@IP:port (Enter = delete SSH.TXT): ' >&2
+    printf 'SSH target as user@host or user@host:port (Enter = delete SSH.TXT): ' >&2
     IFS= read -r ssh_host || fail 'Could not read the target.'
     if [[ -n $ssh_host ]]; then
         valid_ssh() {
-            local LC_ALL=C o
-            [[ $1 =~ ^[A-Za-z0-9._-]{1,32}@([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(:([0-9]{1,5}))?$ ]] || return 1
-            for o in 1 2 3 4; do (( 10#${BASH_REMATCH[o]} <= 255 )) || return 1; done
-            [[ -z ${BASH_REMATCH[6]} ]] || (( 10#${BASH_REMATCH[6]} >= 1 && 10#${BASH_REMATCH[6]} <= 65535 ))
+            local LC_ALL=C
+            [[ $1 =~ ^[A-Za-z0-9._-]{1,32}@[A-Za-z0-9._-]{1,63}(:([0-9]{1,5}))?$ ]] || return 1
+            [[ -z ${BASH_REMATCH[2]} ]] || (( 10#${BASH_REMATCH[2]} >= 1 && 10#${BASH_REMATCH[2]} <= 65535 ))
         }
         valid_ssh "$ssh_host" || fail 'Enter e.g. alice@100.64.1.2 or alice@100.64.1.2:2222.'
     fi

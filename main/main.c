@@ -173,10 +173,10 @@ static bool wifi_online(void)
 }
 
 // VNC target from VNC.TXT (editable); the password is kept in RAM until reboot.
-static char vnc_endpoint[22];
+static char vnc_endpoint[64];
 static char vnc_password[9];
-static char vnc_password_for[22]; // the endpoint the password belongs to
-static char vnc_direct_ack[22];   // the direct (unencrypted) endpoint that the user accepted
+static char vnc_password_for[64]; // the endpoint the password belongs to
+static char vnc_direct_ack[64];  // the direct (unencrypted) endpoint that the user accepted
 static bool vnc_password_known, vnc_resume;
 
 // One line in LOG.TXT with uptime, Wi-Fi/relay state and memory.
@@ -240,7 +240,7 @@ static void open_viewer(bool resume)
 again:
     vnc_resume = false;
     if (!resume) {
-        if (!prompt_line("VNC IP[:port]", vnc_endpoint, sizeof(vnc_endpoint), false, false) || !vnc_endpoint[0])
+        if (!prompt_line("VNC host[:port]", vnc_endpoint, sizeof(vnc_endpoint), false, false) || !vnc_endpoint[0])
             return;
     }
     resume = false;
@@ -481,7 +481,7 @@ static void open_ssh(const char *ip)
         snprintf(ssh_target, sizeof(ssh_target), "%s@%s", user, ip);
     }
 again:
-    if (!prompt_line("SSH user@IP[:port]", ssh_target, sizeof(ssh_target), false, false) || !ssh_target[0]) return;
+    if (!prompt_line("SSH user@host:port", ssh_target, sizeof(ssh_target), false, false) || !ssh_target[0]) return;
     if (ssh_password_known && strcmp(ssh_password_for, ssh_target)) { // another user or server
         explicit_bzero(ssh_password, sizeof(ssh_password));
         ssh_password_known = false;
@@ -861,7 +861,7 @@ void app_main(void)
                  (unsigned)esp_get_free_heap_size());
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
         if (onboard_input && wifi_online()) { // W, V and S always, the peer list once the relay is up
-            if ((status.relay_up || direct_endpoint(vnc_endpoint)) && vnc_resume) {
+            if (vnc_resume && (status.relay_up || direct_endpoint(vnc_endpoint))) {
                 open_viewer(true);
                 continue;
             }

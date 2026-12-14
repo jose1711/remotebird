@@ -19,7 +19,7 @@ typedef struct {
     int fd;
     bool (*online)(void);
     term_t *term;
-    char hostport[24];
+    char hostport[64];
     bool resized; // the font changed: tell the server the new terminal size
     bool ready;     // the shell runs: from here on the session reads the keys itself
     bool cancelled; // the user stopped the connection while it was being set up
@@ -134,7 +134,7 @@ const char *ssh_app_run(const char *target, const char *password, const uint8_t 
     *auth_failed = false;
     char user[33];
     const char *at = strchr(target, '@');
-    if (!at || at == target || (size_t)(at - target) >= sizeof(user)) return "Use user@IP[:port]";
+    if (!at || at == target || (size_t)(at - target) >= sizeof(user)) return "Use user@host[:port]";
     memcpy(user, target, at - target);
     user[at - target] = 0;
     app_t a = {.fd = -1, .online = online};

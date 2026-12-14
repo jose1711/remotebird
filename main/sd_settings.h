@@ -18,8 +18,8 @@ typedef struct {
     bool has_sd_identity;
     char management_url[128];
     char setup_key[64];
-    char vnc_host[22]; // IPv4[:port] from VNC.TXT
-    char ssh_target[64]; // user@IPv4[:port] from SSH.TXT
+    char vnc_host[64]; // host[:port] from VNC.TXT
+    char ssh_target[64]; // user@host[:port] from SSH.TXT
     uint8_t ssh_key[64]; // ed25519 seed || public key from ID_ED25519
     bool has_ssh_key;
     char peers[512]; // PEERS.TXT: whitelist of NetBird peers (IP or name per line, # comments)

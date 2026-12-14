@@ -159,7 +159,7 @@ bool vnc_error_is_permanent(const char *error)
 {
     static const char *const permanent[] = {
         "Login rejected", "Auth required", "VNC auth unavailable", "Requires RFB 3.8",
-        "Invalid IP:port", "Server refused",
+        "Invalid host:port", "Unknown host", "Server refused",
     };
     if (!strncmp(error, "No RAM", 6)) return true;
     for (size_t i = 0; i < sizeof(permanent) / sizeof(permanent[0]); ++i)

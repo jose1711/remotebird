@@ -98,8 +98,8 @@ After the first successful registration, `KEY.TXT` can be deleted: the identity 
 | `--management-url` | save the management URL to `MGMT.TXT` |
 | `--setup-key` | save a setup key to `KEY.TXT` |
 | `--wifi-profile` | add or update a Wi-Fi network in `WIFI.TXT` |
-| `--vnc-host` | default VNC server (`IP` or `IP:port`) in `VNC.TXT` |
-| `--ssh-host` | default SSH target (`user@IP[:port]`) in `SSH.TXT` |
+| `--vnc-host` | default VNC server (host or `host:port`) in `VNC.TXT` |
+| `--ssh-host` | default SSH target (`user@host[:port]`) in `SSH.TXT` |
 | `--ssh-key` | create a dedicated SSH key on the card and print its public key |
 | `--sd-identity` | keep the WireGuard key on the card (see Troubleshooting) |
 | *path* | mount point of the card (default: `/run/media/$USER/1234-5678`) |
@@ -151,6 +151,9 @@ over Wi-Fi, so VNC and SSH work for hosts in your LAN, and also when NetBird is 
 relay unreachable). Addresses in `100.64.0.0/10` that the tunnel does not serve fail with
 `Tunnel unavailable`: they are never sent over Wi-Fi.
 
+- **Names:** a host can be an IPv4 address, the name of a NetBird peer (`homebox` or `homebox.netbird.example`,
+  from the peer list) or a name that the DNS of the Wi-Fi network resolves. Peer names win over DNS names. A DNS
+  lookup cannot be interrupted and may take several seconds. `.local` (mDNS) names are not supported.
 - **VNC is not encrypted outside the tunnel.** Before the first direct connection to a host the device shows
   `VNC NOT ENCRYPTED`; **Enter** continues, **Esc** goes back. During the session the labels at the top get a
   `!` prefix. Use it only on networks you trust.

@@ -13,7 +13,7 @@ typedef bool (*net_cancel_fn)(void);
 #define WG_CANCELLED "Cancelled"     // returned by wg_tcp_connect when cancel() said so
 #define WG_RECV_CANCELLED (-2)       // returned by wg_recv
 
-// Connects to "a.b.c.d[:port]"; returns NULL and a non-blocking socket in *fd, or an error.
+// Connects to "host[:port]": an IPv4 address, a NetBird peer name or a DNS name; returns NULL and a non-blocking socket in *fd, or an error.
 // *path (optional) tells which way the connection goes. A NetBird (100.64.0.0/10) address that the
 // tunnel does not serve fails with "Tunnel unavailable" and never touches Wi-Fi.
 const char *wg_tcp_connect(const char *endpoint, uint16_t default_port, int *fd, net_path_t *path,
