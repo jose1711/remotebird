@@ -69,10 +69,10 @@ static void render(const char *heading, const char *detail, const char *hint)
 
 // A line of text in the given font; the first label_len characters get label_fg.
 static void colored_line(const font_t *font, int row, const char *text, int label_len, uint16_t label_fg, uint16_t fg,
-                         uint16_t bg)
+                         uint16_t bg, int xoff, int yoff)
 {
     term_cell_t cells[TERM_COLS];
-    int cols = WIDTH / font->width < TERM_COLS ? WIDTH / font->width : TERM_COLS;
+    int cols = (WIDTH - 2 * xoff) / font->width < TERM_COLS ? (WIDTH - 2 * xoff) / font->width : TERM_COLS;
     bool end = false;
     for (int i = 0; i < cols; ++i) {
         char ch = end ? ' ' : text[i];
@@ -80,32 +80,34 @@ static void colored_line(const font_t *font, int row, const char *text, int labe
         if (ch < 32 || ch > 126) ch = '?';
         cells[i] = (term_cell_t){(uint8_t)ch, 0, i < label_len ? label_fg : fg, bg};
     }
-    display_term_row(row, cells, cols, -1, font);
+    display_term_row_at(row, cells, cols, -1, font, xoff, yoff);
 }
 
-// Home screen in the 7x13 font (34 columns, 10 rows): heading (green when NetBird is online, amber
-// otherwise), Wi-Fi, LAN and NetBird lines, the keys, then the latest log lines, oldest first. A log
-// line starts with its level: 'E' red, 'W' yellow, anything else grey-green; "" = empty.
+// Home screen in the 7x13 font with a margin around it (32 columns, 9 rows): heading (green when NetBird
+// is online, amber otherwise), Wi-Fi, LAN and NetBird lines, the keys, then the latest 4 log lines, oldest
+// first. A log line starts with its level: 'E' red, 'W' yellow, anything else grey-green; "" = empty.
 void display_home(bool online, const char *heading, const char *ssid, const char *lan, const char *nb,
                   const char *hint, const char *const *log, int nlog)
 {
+    enum { MX = 8, MY = 9, ROWS = 9 };
     const font_t *f = &font_7x13;
     const uint16_t white = 0xffff, label = RGB565(0, 200, 220);
     char line[48];
-    colored_line(f, 0, heading, 0, 0, 0, online ? RGB565(0, 170, 80) : RGB565(230, 140, 0));
+    display_term_clear_range(0, MY);
+    colored_line(f, 0, heading, 0, 0, 0, online ? RGB565(0, 170, 80) : RGB565(230, 140, 0), MX, MY);
     snprintf(line, sizeof(line), "WIFI %s", ssid);
-    colored_line(f, 1, line, 5, label, white, 0);
+    colored_line(f, 1, line, 5, label, white, 0, MX, MY);
     snprintf(line, sizeof(line), "LAN  %s", lan);
-    colored_line(f, 2, line, 5, label, white, 0);
+    colored_line(f, 2, line, 5, label, white, 0, MX, MY);
     snprintf(line, sizeof(line), "NB   %s", nb);
-    colored_line(f, 3, line, 5, label, white, 0);
-    colored_line(f, 4, hint, 0, 0, white, RGB565(0, 60, 150));
-    for (int i = 0; i < 5; ++i) {
+    colored_line(f, 3, line, 5, label, white, 0, MX, MY);
+    colored_line(f, 4, hint, 0, 0, white, RGB565(0, 60, 150), MX, MY);
+    for (int i = 0; i < ROWS - 5; ++i) {
         const char *entry = i < nlog && log[i][0] ? log[i] : " ";
         uint16_t color = entry[0] == 'E' ? RGB565(255, 90, 90) : entry[0] == 'W' ? RGB565(255, 210, 60) : RGB565(150, 200, 150);
-        colored_line(f, 5 + i, entry + 1, 0, 0, color, 0);
+        colored_line(f, 5 + i, entry + 1, 0, 0, color, 0, MX, MY);
     }
-    display_term_clear_bottom(10 * f->height);
+    display_term_clear_range(MY + ROWS * f->height, HEIGHT);
 }
 
 void status_display(const char *heading, const char *detail)
@@ -121,9 +123,16 @@ void status_display3(const char *heading, const char *detail, const char *hint)
 // One row of text cells in the given font (terminal, menus).
 void display_term_row(int row, const term_cell_t *cells, int ncols, int cursor_col, const font_t *font)
 {
+    display_term_row_at(row, cells, ncols, cursor_col, font, 0, 0);
+}
+
+// The same, moved by xoff pixels to the right and yoff pixels down (a margin around the text).
+void display_term_row_at(int row, const term_cell_t *cells, int ncols, int cursor_col, const font_t *font, int xoff,
+                         int yoff)
+{
     int fw = font->width, fh = font->height;
-    if (!panel || row < 0 || (row + 1) * fh > HEIGHT) return;
-    if (ncols * fw > WIDTH) ncols = WIDTH / fw;
+    if (!panel || row < 0 || yoff + (row + 1) * fh > HEIGHT) return;
+    if (xoff + ncols * fw > WIDTH) ncols = (WIDTH - xoff) / fw;
     for (int y0 = 0; y0 < fh; y0 += BAND) { // the glyph rows in strips of BAND
         int n = fh - y0 < BAND ? fh - y0 : BAND;
         for (int i = 0; i < ncols; ++i) {
@@ -139,12 +148,14 @@ void display_term_row(int row, const term_cell_t *cells, int ncols, int cursor_c
                 uint16_t bits = font_row(font, c->ch, y);
                 if (y == fh - 1 && (c->attr & TERM_UNDERLINE)) bits = 0xffff;
                 if (c->attr & TERM_BOLD) bits |= bits >> 1; // fake bold
-                for (int x = 0; x < fw; ++x) band[j][i * fw + x] = (bits & (0x8000 >> x)) ? fg : bg;
+                for (int x = 0; x < fw; ++x) band[j][xoff + i * fw + x] = (bits & (0x8000 >> x)) ? fg : bg;
             }
         }
-        for (int j = 0; j < n; ++j) // unused space right of the last column
-            for (int x = ncols * fw; x < WIDTH; ++x) band[j][x] = 0;
-        if (!flush_band(row * fh + y0, n)) return;
+        for (int j = 0; j < n; ++j) { // the margin and the unused space right of the last column
+            for (int x = 0; x < xoff; ++x) band[j][x] = 0;
+            for (int x = xoff + ncols * fw; x < WIDTH; ++x) band[j][x] = 0;
+        }
+        if (!flush_band(yoff + row * fh + y0, n)) return;
     }
 }
 
@@ -181,10 +192,17 @@ void display_message(const char *title, const char *text, const char *hint)
 // Clears the screen from y0 to the bottom (below the last text row).
 void display_term_clear_bottom(int y0)
 {
+    display_term_clear_range(y0, HEIGHT);
+}
+
+// Clears the LCD rows y0 .. y1 - 1.
+void display_term_clear_range(int y0, int y1)
+{
     if (!panel || y0 >= HEIGHT) return;
+    if (y1 > HEIGHT) y1 = HEIGHT;
     memset(band, 0, sizeof(band));
-    for (int y = y0; y < HEIGHT; y += BAND) {
-        int end = y + BAND < HEIGHT ? y + BAND : HEIGHT;
+    for (int y = y0; y < y1; y += BAND) {
+        int end = y + BAND < y1 ? y + BAND : y1;
         if (esp_lcd_panel_draw_bitmap(panel, 0, y, WIDTH, end, band) == ESP_OK)
             esp_lcd_panel_io_tx_param(io, 0, NULL, 0);
     }

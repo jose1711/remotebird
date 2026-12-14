@@ -181,7 +181,7 @@ static char vnc_direct_ack[64];  // the direct (unencrypted) endpoint that the u
 static bool vnc_password_known, vnc_resume;
 
 // The latest warnings, errors and session events for the home screen, newest last.
-enum { RECENT_LINES = 5, RECENT_LEN = 36 }; // the first character is the level
+enum { RECENT_LINES = 4, RECENT_LEN = 36 }; // the first character is the level
 static char recent[RECENT_LINES][RECENT_LEN];
 static portMUX_TYPE recent_lock = portMUX_INITIALIZER_UNLOCKED;
 

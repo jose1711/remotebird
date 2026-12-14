@@ -31,9 +31,9 @@ static void term_draw(void *ctx, int row, const term_cell_t *cells, int cursor)
 int main(void)
 {
     status_display_init();
-    const char *log[] = {"Wwifi: disconnected, reason=201", "Iportal: logged in: hotspot.example",
-                         "EVNC: Connection lost, after 412 s", "IVNC: closed, after 95 s", "ISSH: closed, after 61 s"};
-    display_home(true, "ONLINE", "Cafe Guest", "192.168.100.123", "100.92.14.7", "V:VNC S:SSH P:PEERS W:WI-FI", log, 5);
+    const char *log[] = {"Wwifi: disconnected, reason=201", "Iportal: logged in: hotspot.exam",
+                         "EVNC: Connection lost, after 412", "IVNC: closed, after 95 s"};
+    display_home(true, "ONLINE", "Cafe Guest", "192.168.100.123", "100.92.14.7", "V:VNC S:SSH P:PEERS W:WI-FI", log, 4);
     save("main.ppm");
     display_field("SSH user@IP[:port]", "alice@100.92.31.5", 5, false, "Enter OK  Esc back");
     save("field.ppm");
