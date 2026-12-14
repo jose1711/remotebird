@@ -525,32 +525,26 @@ static void peers_view(void)
         if (redraw || esp_timer_get_time() >= next) {
             nbl_status_t st = {0};
             nbl_get_status(&st);
+            // 7x13 font: 34 columns, 10 rows = header, 8 peers, the selected peer's full name
+            const font_t *f = &font_7x13;
             char line[64];
-            snprintf(line, sizeof(line), "PEERS %d of %d, %d up", n, st.peers_in_map, st.peers_up);
-            display_text_line(0, line, true);
-            for (int i = 0; i < 12; ++i) {
+            snprintf(line, sizeof(line), n ? "PEERS %d/%d  V:VNC S:SSH Esc" : "PEERS %d/%d  Esc: back", n, st.peers_in_map);
+            display_text_line_font(f, 0, line, true);
+            for (int i = 0; i < 8; ++i) {
                 line[0] = 0;
                 if (i < n) {
-                    char label[21];
+                    char label[17];
                     size_t k = strcspn(peers[i].name, ".");
                     if (!k) strlcpy(label, "?", sizeof(label));
-                    else snprintf(label, sizeof(label), "%.*s", (int)(k < 20 ? k : 20), peers[i].name);
-                    snprintf(line, sizeof(line), "%c %-20s %s", peers[i].up ? '*' : ' ', label, peers[i].ip);
+                    else snprintf(label, sizeof(label), "%.*s", (int)(k < 16 ? k : 16), peers[i].name);
+                    snprintf(line, sizeof(line), "%c %-16s %s", peers[i].up ? '*' : ' ', label, peers[i].ip);
                 } else if (i == 0) {
-                    strlcpy(line, "No reachable peer in the map yet.", sizeof(line));
+                    strlcpy(line, "No reachable peer in the map yet", sizeof(line));
                 }
-                display_text_line(1 + i, line, i == sel && i < n);
+                display_text_line_font(f, 1 + i, line, i == sel && i < n);
             }
-            display_text_line(13, "", false);
-            if (n) { // the selected peer in full
-                display_text_line(14, peers[sel].name[0] ? peers[sel].name : peers[sel].ip, false);
-                snprintf(line, sizeof(line), "%s  V:VNC S:SSH Esc", peers[sel].up ? "tunnel up" : "no tunnel");
-                display_text_line(15, line, false);
-            } else {
-                display_text_line(14, "", false);
-                display_text_line(15, "Esc or G0: back", false);
-            }
-            display_term_clear_bottom(TERM_ROWS * 8);
+            display_text_line_font(f, 9, n ? (peers[sel].name[0] ? peers[sel].name : peers[sel].ip) : "", false);
+            display_term_clear_bottom(10 * f->height);
             next = esp_timer_get_time() + 1000000;
             redraw = false;
         }

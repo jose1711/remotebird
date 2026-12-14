@@ -40,17 +40,16 @@ int main(void)
 
     const char *peers[][3] = {{"*", "workstation", "100.92.31.5"}, {"*", "nas", "100.92.8.20"},
                               {" ", "laptop", "100.92.77.3"},      {"*", "raspberrypi", "100.92.4.11"},
-                              {" ", "build-server", "100.92.50.2"}};
-    display_text_line(0, "PEERS 5 of 5, 3 up", true);
-    for (int i = 0; i < 12; ++i) {
+                              {" ", "build-server", "100.92.50.2"}, {"*", "printer", "100.92.9.40"},
+                              {" ", "homebox", "100.92.12.6"}};
+    display_text_line_font(&font_7x13, 0, "PEERS 7/7  V:VNC S:SSH Esc", true);
+    for (int i = 0; i < 8; ++i) {
         char line[48] = "";
-        if (i < 5) snprintf(line, sizeof(line), "%s %-20s %s", peers[i][0], peers[i][1], peers[i][2]);
-        display_text_line(1 + i, line, i == 0);
+        if (i < 7) snprintf(line, sizeof(line), "%s %-16s %s", peers[i][0], peers[i][1], peers[i][2]);
+        display_text_line_font(&font_7x13, 1 + i, line, i == 0);
     }
-    display_text_line(13, "", false);
-    display_text_line(14, "workstation.netbird.cloud", false);
-    display_text_line(15, "tunnel up  V:VNC S:SSH Esc", false);
-    display_term_clear_bottom(128);
+    display_text_line_font(&font_7x13, 9, "workstation.netbird.cloud", false);
+    display_term_clear_bottom(130);
     save("peers.ppm");
 
     term_t *t = term_new(term_draw, NULL);

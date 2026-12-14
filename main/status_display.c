@@ -141,18 +141,24 @@ void display_term_clear_bottom(int y0)
     }
 }
 
-// A row of plain text (menus, lists).
-void display_text_line(int row, const char *text, bool inverse)
+// A row of plain text (menus, lists) in the given font; longer text is cut.
+void display_text_line_font(const font_t *font, int row, const char *text, bool inverse)
 {
     term_cell_t cells[TERM_COLS];
+    int cols = WIDTH / font->width < TERM_COLS ? WIDTH / font->width : TERM_COLS;
     bool end = false;
-    for (int i = 0; i < TERM_COLS; ++i) {
+    for (int i = 0; i < cols; ++i) {
         char ch = end ? ' ' : text[i];
         if (!ch) end = true, ch = ' ';
         if (ch < 32 || ch > 126) ch = '?';
         cells[i] = (term_cell_t){(uint8_t)ch, inverse ? TERM_REVERSE : 0, 0xd69a, 0x0000};
     }
-    display_term_row(row, cells, TERM_COLS, -1, &font_5x8);
+    display_term_row(row, cells, cols, -1, font);
+}
+
+void display_text_line(int row, const char *text, bool inverse)
+{
+    display_text_line_font(&font_5x8, row, text, inverse);
 }
 
 void display_error(const char *heading, const char *message)

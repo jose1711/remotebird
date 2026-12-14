@@ -18,5 +18,6 @@ void display_label(const char *text);
 void display_term_row(int row, const term_cell_t *cells, int ncols, int cursor_col, const font_t *font);
 void display_term_clear_bottom(int y0);
 void display_text_line(int row, const char *text, bool inverse);
+void display_text_line_font(const font_t *font, int row, const char *text, bool inverse);
 void display_message(const char *title, const char *text, const char *hint);
 void display_rect(unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pixels);
