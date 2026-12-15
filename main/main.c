@@ -15,6 +15,7 @@
 #include "wg_net.h"
 #include "sd_settings.h"
 
+#include "esp_app_desc.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -257,22 +258,28 @@ static const char *connection_phase(const nbl_status_t *status);
 // Home screen: where the device is, which keys work and what went wrong lately.
 static void home_screen(const nbl_status_t *status, const char *ssid)
 {
-    char lan[16], tail[RECENT_LINES][RECENT_LEN];
+    char lan[16], tail[RECENT_LINES][RECENT_LEN], heading[40];
     const char *log[RECENT_LINES];
     wifi_address(lan, sizeof(lan));
     portENTER_CRITICAL(&recent_lock);
     memcpy(tail, recent, sizeof(tail));
     portEXIT_CRITICAL(&recent_lock);
     for (int i = 0; i < RECENT_LINES; ++i) log[i] = tail[i];
-    display_home(status->relay_up, status->relay_up ? "ONLINE" : connection_phase(status), ssid, lan[0] ? lan : "-",
+    // The build version (git hash, "-dirty" when built with uncommitted changes) identifies the firmware.
+    const char *phase = status->relay_up ? "ONLINE" : connection_phase(status), *version = esp_app_get_description()->version;
+    const char *hash = strstr(version, "-g"); // "v0.1.0-17-ga0d577d-dirty" -> "a0d577d-dirty"
+    if (hash) version = hash + 2;
+    int gap = 31 - (int)strlen(phase) - (int)strlen(version); // version at the right edge of the 32 columns
+    snprintf(heading, sizeof(heading), "%s%*s%s", phase, gap > 1 ? gap : 1, " ", version);
+    display_home(status->relay_up, heading, ssid, lan[0] ? lan : "-",
                  status->ip[0] ? status->ip : "-",
                  status->relay_up ? "V:VNC S:SSH P:PEERS W:WI-FI" : "V:VNC S:SSH W:WI-FI", log, RECENT_LINES);
 }
 
 // Shows an error in full and waits: true for Enter (retry or edit), false for Esc/G0/Fn+Q.
-static bool error_choice(const char *title, const char *error, const char *hint)
+static bool error_choice_with(bool warning, const char *title, const char *error, const char *hint)
 {
-    display_message(title, error, hint);
+    (warning ? display_warning : display_message)(title, error, hint);
     for (;;) {
         int key = keyboard_read_char();
         int code = key & KEY_CODE_MASK;
