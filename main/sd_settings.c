@@ -1,3 +1,4 @@
+#include <stdarg.h>
 #include "sd_settings.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -267,6 +268,32 @@ int sd_known_host(const char *hostport, const uint8_t key[32])
     return result;
 }
 
+// What screenshots and text captures did since the last report (they happen mid-session, when LOG.TXT is
+// not written), for the log line at the end of the session.
+static char capture_notes[96];
+
+static void capture_note(const char *fmt, ...)
+{
+    size_t n = strlen(capture_notes);
+    if (n + 2 >= sizeof(capture_notes)) return;
+    va_list args;
+    va_start(args, fmt);
+    snprintf(capture_notes + n, sizeof(capture_notes) - n, "%s", n ? "; " : "");
+    n = strlen(capture_notes);
+    vsnprintf(capture_notes + n, sizeof(capture_notes) - n, fmt, args);
+    va_end(args);
+}
+
+const char *sd_capture_notes(void)
+{
+    return capture_notes;
+}
+
+void sd_capture_notes_clear(void)
+{
+    capture_notes[0] = 0;
+}
+
 struct sd_capture {
     sdmmc_card_t *card;
     FILE *file;
@@ -277,7 +304,9 @@ sd_capture_t *sd_capture_open(const char *prefix, const char *ext, char name[16]
 {
     sd_capture_t *c = calloc(1, sizeof(*c));
     if (!c) return NULL;
-    if (sd_mount(&c->card) != ESP_OK) {
+    esp_err_t err = sd_mount(&c->card);
+    if (err != ESP_OK) {
+        capture_note("%s: SD mount failed (%s)", prefix, esp_err_to_name(err));
         free(c);
         return NULL;
     }
@@ -293,6 +322,7 @@ sd_capture_t *sd_capture_open(const char *prefix, const char *ext, char name[16]
         break;
     }
     if (!c->file) {
+        capture_note("%s: cannot create file (errno %d)", prefix, errno);
         sd_unmount(c->card);
         free(c);
         return NULL;
@@ -309,6 +339,7 @@ void sd_capture_close(sd_capture_t *c, bool keep)
 {
     if (fclose(c->file)) keep = false;
     if (!keep) remove(c->path);
+    capture_note("%s %s", c->path + sizeof(DIR "/SHOTS/") - 1, keep ? "saved" : "FAILED");
     sd_unmount(c->card);
     free(c);
 }

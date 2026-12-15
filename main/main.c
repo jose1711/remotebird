@@ -290,6 +290,11 @@ static bool error_choice_with(bool warning, const char *title, const char *error
     }
 }
 
+static bool error_choice(const char *title, const char *error, const char *hint)
+{
+    return error_choice_with(false, title, error, hint);
+}
+
 // The endpoint is reached over Wi-Fi, not through NetBird.
 static bool direct_endpoint(const char *endpoint)
 {
@@ -559,9 +564,11 @@ again:
         bool auth_failed = false;
         const char *error = ssh_app_run(ssh_target, ssh_password_known ? ssh_password : NULL,
                                         ssh_has_key ? ssh_key : NULL, wifi_online, &auth_failed);
-        char stats[96], line[160];
+        char stats[96], line[200];
         session_stats_text(stats, sizeof(stats));
-        snprintf(line, sizeof(line), "%s, %s", error ? error : "closed", stats);
+        snprintf(line, sizeof(line), "%s, %s%s%s", error ? error : "closed", stats,
+                 sd_capture_notes()[0] ? ", capture: " : "", sd_capture_notes());
+        sd_capture_notes_clear();
         log_event("SSH", line);
         if (!error) return; // the shell exited or Fn+Q
         ESP_LOGW(TAG, "SSH: %s", error);
