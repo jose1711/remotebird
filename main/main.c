@@ -532,6 +532,39 @@ static bool wifi_pick(netbird_settings_t *st, size_t *profile)
     return picked;
 }
 
+// Scans and returns the index of the strongest stored profile in range, skipping those in *failed;
+// when only failed ones are in range the mask is cleared and they are tried again. -1: none in range.
+static int wifi_choose(const netbird_settings_t *st, unsigned *failed)
+{
+    enum { MAX_AP = 24 };
+    wifi_ap_record_t *ap = calloc(MAX_AP, sizeof(*ap));
+    if (!ap) return -1;
+    uint16_t n = 0;
+    const wifi_scan_config_t cfg = {.show_hidden = false};
+    if (esp_wifi_scan_start(&cfg, true) == ESP_OK) {
+        n = MAX_AP;
+        if (esp_wifi_scan_get_ap_records(&n, ap) != ESP_OK) n = 0;
+    }
+    int best = -1, best_rssi = -128;
+    for (int pass = 0; pass < 2 && best < 0; ++pass) {
+        if (pass == 1) {
+            if (!*failed) break;
+            *failed = 0; // every network in range failed: start over
+        }
+        for (size_t i = 0; i < st->profile_count; ++i) {
+            if (*failed & (1u << i)) continue;
+            for (uint16_t j = 0; j < n; ++j) {
+                if (strcmp((const char *)ap[j].ssid, st->profiles[i].ssid) == 0 && ap[j].rssi > best_rssi) {
+                    best = (int)i, best_rssi = ap[j].rssi;
+                }
+            }
+        }
+    }
+    if (best >= 0) ESP_LOGI(TAG, "Wi-Fi %s in range, %d dBm", st->profiles[best].ssid, best_rssi);
+    free(ap);
+    return best;
+}
+
 // SSH target from SSH.TXT (editable), key from ID_ED25519; the password stays in RAM until reboot.
 static char ssh_target[64], ssh_password[64];
 static char ssh_password_for[64]; // user@host[:port] the password belongs to
@@ -821,19 +854,60 @@ void app_main(void)
         .n_preferred_peers = whitelist_count,
         .fallback_private_key = settings.has_sd_identity ? settings.sd_identity : NULL,
     };
-    bool started = false;
+    bool started = false, force_profile = false; // force_profile: the user chose a network with W
     for (;;) {
 #ifndef CONFIG_EXAMPLE_USE_OPENETH
         if (!(xEventGroupGetBits(network) & HAS_IP)) {
+            // Scan first and join the strongest stored network that is in range; networks that are
+            // absent are not waited for. Hidden networks cannot be seen, so after a few empty scans the
+            // profiles are tried blind, one after another.
+            static unsigned failed_mask;     // profiles that were in range but did not give an IP
+            static int misses;               // scans in a row without any stored network
+            static size_t blind;             // next profile for a blind attempt
+            if (!force_profile) {
+                if (!wifi_running) {
+                    wifi_config_t empty = {0};
+                    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &empty));
+                    ESP_ERROR_CHECK(esp_wifi_start());
+                    wifi_running = true;
+                } else {
+                    esp_wifi_disconnect(); // a scan is refused while a connection attempt runs
+                }
+                status_display3("SCANNING WI-FI", "", onboard_input ? "W: scan networks" : "");
+                int best = wifi_choose(&settings, &failed_mask);
+                if (best >= 0) {
+                    profile = (size_t)best, misses = 0;
+                } else if (++misses < 3) { // nothing known in range: look again in 3 s
+                    status_display3("NO KNOWN WI-FI", "scanning again", onboard_input ? "W: scan networks" : "");
+                    bool scanned = false;
+                    for (int t = 0; t < 30 && !scanned; ++t) {
+                        int key = onboard_input ? keyboard_read_char() : 0;
+                        if (key == 'w' || key == 'W') {
+                            wifi_pick(&settings, &profile);
+                            scanned = force_profile = true;
+                        } else {
+                            vTaskDelay(pdMS_TO_TICKS(100));
+                        }
+                    }
+                    continue;
+                } else { // hidden network, or the scan misses it: try the profiles blind
+                    misses = 0;
+                    profile = blind++ % (settings.profile_count ? settings.profile_count : 1);
+                    ESP_LOGW(TAG, "No stored Wi-Fi in range, trying %s blind", settings.profiles[profile].ssid);
+                }
+            }
+            force_profile = false;
             const wifi_profile_t *candidate = &settings.profiles[profile];
             status_display3("CONNECTING WI-FI", candidate->ssid, onboard_input ? "W: scan networks" : "");
+            wifi_config_t wifi = {0};
+            memcpy(wifi.sta.ssid, candidate->ssid, strlen(candidate->ssid));
+            memcpy(wifi.sta.password, candidate->password, strlen(candidate->password));
             if (!wifi_running) {
-                wifi_config_t wifi = {0};
-                memcpy(wifi.sta.ssid, candidate->ssid, strlen(candidate->ssid));
-                memcpy(wifi.sta.password, candidate->password, strlen(candidate->password));
                 ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi));
                 ESP_ERROR_CHECK(esp_wifi_start());
                 wifi_running = true;
+            } else {
+                ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi));
             }
             esp_err_t err = esp_wifi_connect();
             if (err != ESP_OK) {
@@ -844,20 +918,17 @@ void app_main(void)
                 int key = onboard_input ? keyboard_read_char() : 0;
                 if (key == 'w' || key == 'W') {
                     wifi_pick(&settings, &profile);
-                    scanned = true;
+                    scanned = force_profile = true;
                     break;
                 }
                 vTaskDelay(pdMS_TO_TICKS(100));
             }
             if (scanned) continue;
-            if (!(xEventGroupGetBits(network) & HAS_IP)) {
+            if (xEventGroupGetBits(network) & HAS_IP) {
+                failed_mask = 0, misses = 0;
+            } else {
                 ESP_LOGW(TAG, "Waiting for Wi-Fi and DHCP");
-                if (settings.profile_count > 1) {
-                    ESP_ERROR_CHECK(esp_wifi_stop());
-                    xEventGroupClearBits(network, HAS_IP);
-                    wifi_running = false;
-                    profile = (profile + 1) % settings.profile_count;
-                }
+                failed_mask |= 1u << profile; // the next scan prefers another network in range
                 continue;
             }
         }

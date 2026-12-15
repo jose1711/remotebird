@@ -239,7 +239,12 @@ Box drawing characters are shown as `+-|`, characters outside ISO 8859-2 without
 
 ## Wi-Fi
 
-- Networks are tried in the order of `WIFI.TXT`. After 15 s without an IP address the device moves on to the next one.
+- Before joining, the device scans and connects to the strongest network from `WIFI.TXT` that is in range, so
+  absent networks are not waited for. A network that was in range but gave no IP address within 15 s is skipped
+  on the next attempt in favour of another one in range. The same happens after a lost connection. Nothing is
+  scanned while connected.
+- If no stored network is seen in three scans in a row (for example a hidden SSID), the profiles are tried
+  blind, one after another, each for 15 s.
 - **W** scans for networks: `*` marks protected ones, **R** rescans. The choice is saved to `WIFI.TXT`.
 
 **Captive portals:**
