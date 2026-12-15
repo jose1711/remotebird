@@ -155,9 +155,13 @@ relay unreachable). Addresses in `100.64.0.0/10` that the tunnel does not serve 
 - **Names:** a host can be an IPv4 address, the name of a NetBird peer (`homebox` or `homebox.netbird.example`,
   from the peer list) or a name that the DNS of the Wi-Fi network resolves. Peer names win over DNS names. A DNS
   lookup cannot be interrupted and may take several seconds. `.local` (mDNS) names are not supported.
-- **VNC is not encrypted outside the tunnel.** Before the first direct connection to a host the device shows
-  `VNC NOT ENCRYPTED`; **Enter** continues, **Esc** goes back. During the session the labels at the top get a
-  `!` prefix. Use it only on networks you trust.
+- **WARNING: VNC is NOT encrypted outside the tunnel.** On a direct connection the screen contents, every key
+  you type (including passwords) and the VNC login cross the network in the clear. Anyone on the same
+  network can watch and record the session, capture what you type and take it over. VNC authentication
+  itself is weak and its password can be recovered from a capture. Never use direct VNC on public,
+  shared or untrusted Wi-Fi; use it only at home or on a network you control, or connect through NetBird.
+  Before the first direct connection to a host the device shows a full-screen `VNC NOT ENCRYPTED` warning;
+  **Enter** accepts the risk, **Esc** goes back. During the session the labels at the top get a `!` prefix.
 - SSH is encrypted and needs no warning.
 - `known_hosts` entries are stored as `ip:port`, so a LAN host whose DHCP address changes may report a
   changed host key.

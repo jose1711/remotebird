@@ -307,10 +307,10 @@ again:
     }
     resume = false;
     if (direct_endpoint(vnc_endpoint) && strcmp(vnc_direct_ack, vnc_endpoint)) { // once per host
-        if (!error_choice("VNC NOT ENCRYPTED",
-                          "The picture, your keys and the password exchange cross the network unencrypted. "
-                          "Continue only on a network you trust.",
-                          "Enter: connect   Esc: back"))
+        if (!error_choice_with(true, "VNC NOT ENCRYPTED",
+                               "Direct link, NOT via NetBird. Screen, keys and passwords are sent UNENCRYPTED. "
+                               "Anyone on this network can watch and take over. Never on public Wi-Fi.",
+                               "Enter: accept risk  Esc: back"))
             return;
         strlcpy(vnc_direct_ack, vnc_endpoint, sizeof(vnc_direct_ack));
     }
@@ -326,9 +326,11 @@ again:
     for (bool retry = resume;; retry = true) {
         status_display3(retry ? "VNC RECONNECTING" : "VNC CONNECTING", vnc_endpoint, "G0: cancel");
         const char *error = vnc_connect(vnc_endpoint, vnc_password, wifi_online);
-        char stats[96], line[160];
+        char stats[96], line[200];
         session_stats_text(stats, sizeof(stats));
-        snprintf(line, sizeof(line), "%s, %s", error ? error : "closed", stats);
+        snprintf(line, sizeof(line), "%s, %s%s%s", error ? error : "closed", stats,
+                 sd_capture_notes()[0] ? ", capture: " : "", sd_capture_notes());
+        sd_capture_notes_clear();
         log_event("VNC", line); // every session end, with the lowest free RAM it saw
         if (!error) return; // closed with Fn+Q
         ESP_LOGW(TAG, "VNC: %s", error);

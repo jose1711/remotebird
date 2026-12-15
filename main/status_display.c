@@ -110,6 +110,36 @@ void display_home(bool online, const char *heading, const char *ssid, const char
     display_term_clear_range(MY + ROWS * f->height, HEIGHT);
 }
 
+// Full-screen warning in the 7x13 font (32 columns, 9 rows): a red title bar, the wrapped text, a hint bar.
+void display_warning(const char *title, const char *text, const char *hint)
+{
+    enum { MX = 8, MY = 9, ROWS = 9, COLS = 32 };
+    const font_t *f = &font_7x13;
+    const uint16_t white = 0xffff;
+    display_term_clear_range(0, MY);
+    colored_line(f, 0, title, 0, 0, white, RGB565(200, 0, 0), MX, MY);
+    const char *p = text ? text : "";
+    for (int row = 1; row < ROWS - 1; ++row) {
+        while (*p == ' ') ++p;
+        size_t n = strlen(p);
+        if (n > COLS) { // break at the last space that fits, else hard
+            n = COLS;
+            for (size_t i = COLS; i > 0; --i)
+                if (p[i] == ' ') {
+                    n = i;
+                    break;
+                }
+        }
+        char line[COLS + 1];
+        memcpy(line, p, n);
+        line[n] = 0;
+        colored_line(f, row, line, 0, 0, white, 0, MX, MY);
+        p += n;
+    }
+    colored_line(f, ROWS - 1, hint ? hint : "", 0, 0, white, RGB565(0, 60, 150), MX, MY);
+    display_term_clear_range(MY + ROWS * f->height, HEIGHT);
+}
+
 void status_display(const char *heading, const char *detail)
 {
     render(heading, detail, "");
