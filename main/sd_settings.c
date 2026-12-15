@@ -275,9 +275,10 @@ static char capture_notes[128];
 void sd_capture_note(const char *fmt, ...)
 {
     size_t n = strlen(capture_notes);
-    if (n + 2 >= sizeof(capture_notes)) {
-        if (n + 4 < sizeof(capture_notes) && capture_notes[n - 1] != '.') strcat(capture_notes, "...");
-        return; // full: later notes are dropped, marked by "..."
+    if (n + 2 + 4 >= sizeof(capture_notes)) { // full: later notes are dropped and the end is marked "..."
+        size_t at = n < sizeof(capture_notes) - 4 ? n : sizeof(capture_notes) - 4;
+        memcpy(capture_notes + at, "...", 4);
+        return;
     }
     va_list args;
     va_start(args, fmt);

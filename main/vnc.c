@@ -129,7 +129,7 @@ static void *io_shot_begin(void *ctx, unsigned w, unsigned h, char name[16])
     s->w = w, s->h = h;
     s->stride = (w * 2 + 3) & ~3u;
     s->rows = rfb_shot_rows(w);
-    s->buf = s->rows ? malloc((size_t)s->rows * s->stride) : NULL;
+    s->buf = s->rows ? calloc(s->rows, s->stride) : NULL; // zeroed: the padding of odd-width rows is written too
     if (!s->buf) {
         sd_capture_note("SHOT: no RAM for the stripe buffer");
         free(s);
