@@ -100,13 +100,18 @@ static void io_subpixel_chosen(void *ctx, unsigned value)
     if (value < RFB_SUBPIX_COUNT) sd_write_setting("SUBPIX.TXT", subpixel_names[value]);
 }
 
-// ---- screenshot: a 16-bit BMP (RGB565, top-down) whose blocks are written where they belong ----
+// ---- screenshot: a 16-bit BMP (RGB565, top-down), written stripe by stripe ----
+// The viewer asks the server for rfb_shot_rows() rows at a time. The blocks of a stripe are collected in RAM and
+// written to the card in one sequential piece: a seek and a partial-sector write for every tile row took minutes.
 
 typedef struct {
     sd_capture_t *file;
-    unsigned w, stride; // row length in bytes, padded to 4
-    long pos;           // where the next write goes without a seek
-    long size, end;     // the size the header promises, the end of the data written so far
+    uint8_t *buf;        // one stripe: rows x stride bytes
+    unsigned w, h, stride; // stride: row length in bytes, padded to 4
+    unsigned rows;       // rows of a full stripe
+    unsigned next_y, got; // the stripe being collected: first row, pixels received
+    long size;           // the size the header promises
+    int64_t t0;          // start time, for the log
 } shot_t;
 
 enum { BMP_HEADER = 14 + 40 + 12 };
@@ -121,13 +126,21 @@ static void *io_shot_begin(void *ctx, unsigned w, unsigned h, char name[16])
     (void)ctx;
     shot_t *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
-    s->file = sd_capture_open("SHOT", "BMP", name);
-    if (!s->file) {
+    s->w = w, s->h = h;
+    s->stride = (w * 2 + 3) & ~3u;
+    s->rows = rfb_shot_rows(w);
+    s->buf = s->rows ? malloc((size_t)s->rows * s->stride) : NULL;
+    if (!s->buf) {
+        sd_capture_note("SHOT: no RAM for the stripe buffer");
         free(s);
         return NULL;
     }
-    s->w = w;
-    s->stride = (w * 2 + 3) & ~3u;
+    s->file = sd_capture_open("SHOT", "BMP", name);
+    if (!s->file) {
+        free(s->buf);
+        free(s);
+        return NULL;
+    }
     s->size = BMP_HEADER + (long)s->stride * h;
     uint8_t head[BMP_HEADER] = {'B', 'M'};
     put32(head + 2, BMP_HEADER + s->stride * h);
@@ -143,33 +156,35 @@ static void *io_shot_begin(void *ctx, unsigned w, unsigned h, char name[16])
     put32(head + 54, 0xf800), put32(head + 58, 0x07e0), put32(head + 62, 0x001f);
     if (fwrite(head, 1, sizeof(head), sd_capture_file(s->file)) != sizeof(head)) {
         sd_capture_close(s->file, false);
+        free(s->buf);
         free(s);
         return NULL;
     }
-    s->pos = s->end = BMP_HEADER;
+    s->t0 = esp_timer_get_time();
     return s;
 }
 
+// Blocks lie inside the current stripe (the viewer clips them); it is written when it is complete.
 static bool io_shot_pixels(void *ctx, void *shot, unsigned x, unsigned y, unsigned w, unsigned h,
                            const uint16_t *pixels, unsigned stride)
 {
     (void)ctx;
     shot_t *s = shot;
-    FILE *f = sd_capture_file(s->file);
+    unsigned rows = s->h - s->next_y < s->rows ? s->h - s->next_y : s->rows;
+    if (y < s->next_y || y + h > s->next_y + rows || x + w > s->w) return false;
     for (unsigned j = 0; j < h; ++j) {
-        long offset = BMP_HEADER + (long)(y + j) * s->stride + (long)x * 2;
-        if (offset != s->pos && fseek(f, offset, SEEK_SET)) return false;
-        for (unsigned i = 0; i < w; i += 64) { // the pixels come big-endian, a BMP wants little-endian
-            uint16_t row[64];
-            unsigned n = w - i < 64 ? w - i : 64;
-            for (unsigned k = 0; k < n; ++k) {
-                uint16_t v = pixels[j * stride + i + k];
-                row[k] = (uint16_t)(v << 8 | v >> 8);
-            }
-            if (fwrite(row, 2, n, f) != n) return false;
+        uint16_t *dst = (uint16_t *)(s->buf + (size_t)(y + j - s->next_y) * s->stride) + x;
+        for (unsigned i = 0; i < w; ++i) { // the pixels come big-endian, a BMP wants little-endian
+            uint16_t v = pixels[j * stride + i];
+            dst[i] = (uint16_t)(v << 8 | v >> 8);
         }
-        s->pos = offset + (long)w * 2;
-        if (s->pos > s->end) s->end = s->pos;
+    }
+    s->got += w * h;
+    if (s->got >= s->w * rows) {
+        size_t n = (size_t)rows * s->stride;
+        if (fwrite(s->buf, 1, n, sd_capture_file(s->file)) != n) return false;
+        s->next_y += rows;
+        s->got = 0;
     }
     return true;
 }
@@ -178,10 +193,10 @@ static void io_shot_end(void *ctx, void *shot, bool ok)
 {
     (void)ctx;
     shot_t *s = shot;
-    FILE *f = sd_capture_file(s->file);
-    // the padding of the last row is never written: viewers want the file as long as the header says
-    if (ok && s->end < s->size && (fseek(f, s->size - 1, SEEK_SET) || fputc(0, f) == EOF)) ok = false;
+    if (ok && s->next_y < s->h) ok = false; // not every stripe arrived
+    sd_capture_note("%ux%u %lld ms", s->w, s->h, (long long)((esp_timer_get_time() - s->t0) / 1000));
     sd_capture_close(s->file, ok);
+    free(s->buf);
     free(s);
 }
 

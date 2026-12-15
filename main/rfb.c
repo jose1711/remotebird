@@ -65,7 +65,9 @@ typedef struct {
     bool warned;               // the UNENCRYPTED label was shown
     void *shot;                // screenshot in progress (io->shot_begin handle): nothing is drawn meanwhile
     char shot_name[16];
-    int64_t shot_start;
+    int64_t shot_start;        // when the current stripe was requested
+    unsigned shot_y, shot_rows, shot_got; // the stripe being fetched: first row, height, pixels received
+    unsigned shot_pct;
     bool mode_pending;         // Fn+C requested a format switch...
     bool mode_answered;        // ...the update answering the forced request arrived...
     bool mode_quiet;           // ...and the line has gone quiet: no update is on its way
@@ -430,6 +432,14 @@ static void tile_fill(uint16_t *tile, unsigned tw, unsigned th, unsigned x, unsi
 }
 
 static void show_label(rfb_t *r, const char *text);
+static int64_t now_ms(rfb_t *r);
+static bool request(rfb_t *r, bool incremental, unsigned x, unsigned y, unsigned w, unsigned h);
+
+unsigned rfb_shot_rows(unsigned width)
+{
+    unsigned stride = (width * 2 + 3) & ~3u, rows = stride ? RFB_SHOT_BUFFER / stride : 0;
+    return rows > 16 ? 16 : rows;
+}
 
 // Ends the screenshot; a finished picture shows its name, a failed one is deleted by shot_end.
 static void shot_finish(rfb_t *r, bool ok)
@@ -447,7 +457,15 @@ static void shot_finish(rfb_t *r, bool ok)
 static void emit_tile(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pix, unsigned stride)
 {
     if (r->shot) {
-        if (!r->io->shot_pixels(r->io->ctx, r->shot, x, y, w, h, pix, stride)) shot_finish(r, false);
+        // only what lies in the stripe that was asked for (other updates may arrive meanwhile)
+        unsigned y1 = r->shot_y + min_u(r->shot_rows, r->remote_h - r->shot_y);
+        unsigned cy = y > r->shot_y ? y : r->shot_y, ce = min_u(y + h, y1);
+        if (cy >= ce || x >= r->remote_w) return;
+        unsigned cw = min_u(w, r->remote_w - x);
+        if (!r->io->shot_pixels(r->io->ctx, r->shot, x, cy, cw, ce - cy, pix + (size_t)(cy - y) * stride, stride))
+            shot_finish(r, false);
+        else
+            r->shot_got += cw * (ce - cy);
     } else {
         unsigned cx = x, cy = y, cw = w, ch = h;
         if (clip(r, &cx, &cy, &cw, &ch)) blit(r, x, y, w, h, pix, stride);
@@ -465,6 +483,28 @@ static void raw_shot(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h)
             if (!r->err) emit_tile(r, x + off, y + j, n, 1, r->rows, n);
         }
     }
+}
+
+// After an update: when the stripe is complete the next one is requested; the last one ends the screenshot.
+static void shot_advance(rfb_t *r)
+{
+    unsigned rows = min_u(r->shot_rows, r->remote_h - r->shot_y);
+    if (r->shot_got < r->remote_w * rows) return; // the rest of the stripe is still on its way
+    r->shot_y += rows;
+    r->shot_got = 0;
+    r->shot_start = now_ms(r);
+    if (r->shot_y >= r->remote_h) {
+        shot_finish(r, true);
+        return;
+    }
+    unsigned pct = r->shot_y * 100 / r->remote_h;
+    if (pct / 10 != r->shot_pct / 10) {
+        char text[24];
+        snprintf(text, sizeof(text), "Saving %u%%", pct);
+        show_label(r, text);
+    }
+    r->shot_pct = pct;
+    if (!request(r, false, 0, r->shot_y, r->remote_w, min_u(r->shot_rows, r->remote_h - r->shot_y))) r->err = true;
 }
 
 static void raw_rect(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h)
@@ -1138,14 +1178,20 @@ static bool handle_key(rfb_t *r, int key)
         return true;
     case 'o': // screenshot of the whole desktop: no drawing until the full picture has arrived
         if (!r->io->shot_begin || r->shot) return true;
+        r->shot_rows = rfb_shot_rows(r->remote_w);
+        if (!r->shot_rows) {
+            show_label(r, "Desktop too wide");
+            return true;
+        }
         r->shot = r->io->shot_begin(r->io->ctx, r->remote_w, r->remote_h, r->shot_name);
         if (!r->shot) {
-            show_label(r, "No SD card");
+            show_label(r, "No SD card or RAM");
             return true;
         }
         r->shot_start = now_ms(r);
+        r->shot_y = r->shot_got = r->shot_pct = 0;
         show_label(r, "Saving screenshot");
-        return request(r, false, 0, 0, r->remote_w, r->remote_h);
+        return request(r, false, 0, 0, r->remote_w, min_u(r->shot_rows, r->remote_h));
     case 'm':
         r->mouse = !r->mouse;
         show_label(r, r->mouse ? "Mouse mode" : "Keyboard mode");
@@ -1335,7 +1381,7 @@ static const char *session(rfb_t *r, const char *password)
         return "Connection lost";
     if (whole) r->map_fetched = now_ms(r);
     for (;;) {
-        if (r->shot && r->io->now_ms && now_ms(r) - r->shot_start > 120000) shot_finish(r, false);
+        if (r->shot && r->io->now_ms && now_ms(r) - r->shot_start > 30000) shot_finish(r, false); // a stripe takes longer than 30 s
         hide_frame_when_due(r);
         if (r->fn_held && r->fn_tap && !r->map_select && r->map_w && r->io->now_ms &&
             now_ms(r) - r->fn_down >= 600) { // Fn held alone: jump target on the minimap
@@ -1390,12 +1436,10 @@ static const char *session(rfb_t *r, const char *password)
         if (type != 0) return "Unexpected message";
         rd8(r);
         unsigned count = rd16(r);
-        uint32_t area = 0; // pixels of the rectangles in this update
         for (unsigned i = 0; i < count && !r->err; ++i) {
             unsigned x = rd16(r), y = rd16(r), w = rd16(r), h = rd16(r);
             int32_t enc = (int32_t)rd32(r);
             if (r->err) break;
-            if (enc >= 0) area += w * h;
             if (r->mode_pending && enc != -223 && x + w >= r->remote_w && y + h >= r->remote_h && w && h)
                 r->mode_answered = true; // the forced request's update
             if (enc != -223 && now_ms(r) < r->follow_until) { // changes outside the view
@@ -1429,7 +1473,7 @@ static const char *session(rfb_t *r, const char *password)
             default: return "Unknown encoding";
             }
         }
-        if (r->shot && area >= r->remote_w * r->remote_h) shot_finish(r, true); // the update with the whole desktop
+        if (r->shot) shot_advance(r);
         if (!r->err && r->io->insecure && !r->warned) { // after the first picture, which would cover it
             r->warned = true;
             show_label(r, "UNENCRYPTED");

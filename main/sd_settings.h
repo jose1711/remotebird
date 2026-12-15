@@ -50,5 +50,6 @@ FILE *sd_capture_file(sd_capture_t *capture);
 // Closes the file and unmounts the card; without keep the file is deleted (a failed capture).
 void sd_capture_close(sd_capture_t *capture, bool keep);
 // Short text about the captures made since the last clear (saved, failed, no card), "" if none.
+void sd_capture_note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 const char *sd_capture_notes(void);
 void sd_capture_notes_clear(void);

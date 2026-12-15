@@ -178,7 +178,7 @@ relay unreachable). Addresses in `100.64.0.0/10` that the tunnel does not serve 
 | Fn+C | colour mode: Quality (16-bit) → Fast (256 colours) → Gray |
 | Fn+X | subpixel calibration for 2:1 (choice saved to `SUBPIX.TXT`) |
 | Fn+M | mouse mode on/off (the RGB LED is blue while on) |
-| Fn+O | screenshot of the whole remote desktop to `SHOTS/SHOT0001.BMP` (16-bit BMP). The picture is requested in full and written to the card tile by tile, so the LCD does not update until it is done (a large desktop takes tens of seconds) |
+| Fn+O | screenshot of the whole remote desktop to `SHOTS/SHOT0001.BMP` (16-bit BMP). The picture is requested in stripes of a few rows and written to the card one stripe at a time; the LCD does not update meanwhile, the label at the top shows the progress (`Saving 40%`). The size and duration go to `LOG.TXT` when the session ends |
 | Fn+P | local crosshair at the pointer, for servers that do not draw the cursor |
 | Fn+R | redraw |
 | Fn+K | key menu: **KEYS** (Home, End, PgUp, PgDn, Insert, PrtScr, Pause, locks, Menu, Ctrl+Alt+Del, …) and **WINDOWS** (Win+L, Win+D, Win+E, Win+R, Win+Shift+S, …); Tab switches tabs, held Shift/Ctrl/Alt are applied |

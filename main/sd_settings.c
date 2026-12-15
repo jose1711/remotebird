@@ -272,7 +272,7 @@ int sd_known_host(const char *hostport, const uint8_t key[32])
 // not written), for the log line at the end of the session.
 static char capture_notes[96];
 
-static void capture_note(const char *fmt, ...)
+void sd_capture_note(const char *fmt, ...)
 {
     size_t n = strlen(capture_notes);
     if (n + 2 >= sizeof(capture_notes)) return;
@@ -306,7 +306,7 @@ sd_capture_t *sd_capture_open(const char *prefix, const char *ext, char name[16]
     if (!c) return NULL;
     esp_err_t err = sd_mount(&c->card);
     if (err != ESP_OK) {
-        capture_note("%s: SD mount failed (%s)", prefix, esp_err_to_name(err));
+        sd_capture_note("%s: SD mount failed (%s)", prefix, esp_err_to_name(err));
         free(c);
         return NULL;
     }
@@ -322,7 +322,7 @@ sd_capture_t *sd_capture_open(const char *prefix, const char *ext, char name[16]
         break;
     }
     if (!c->file) {
-        capture_note("%s: cannot create file (errno %d)", prefix, errno);
+        sd_capture_note("%s: cannot create file (errno %d)", prefix, errno);
         sd_unmount(c->card);
         free(c);
         return NULL;
@@ -339,7 +339,7 @@ void sd_capture_close(sd_capture_t *c, bool keep)
 {
     if (fclose(c->file)) keep = false;
     if (!keep) remove(c->path);
-    capture_note("%s %s", c->path + sizeof(DIR "/SHOTS/") - 1, keep ? "saved" : "FAILED");
+    sd_capture_note("%s %s", c->path + sizeof(DIR "/SHOTS/") - 1, keep ? "saved" : "FAILED");
     sd_unmount(c->card);
     free(c);
 }

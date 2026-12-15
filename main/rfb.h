@@ -30,14 +30,20 @@ typedef struct {
     void (*subpixel_chosen)(void *ctx, unsigned value); // optional: store the choice
     void (*mouse_mode)(void *ctx, bool on); // optional indicator (LED) for the Fn+M mouse mode
     bool insecure; // the connection is not encrypted: labels get a "! " prefix, one says UNENCRYPTED
-    // Screenshot of the whole desktop (optional; Fn+O). shot_begin opens the file (NULL: cannot) and fills in its
-    // name; shot_pixels gets decoded blocks (big-endian RGB565, stride in pixels), false = write failed;
-    // shot_end closes the file, ok = the picture is complete.
+    // Screenshot of the whole desktop (optional; Fn+O). The picture is fetched in horizontal stripes of
+    // rfb_shot_rows(width) rows, top to bottom, so that the file can be written sequentially. shot_begin opens the
+    // file (NULL: cannot) and fills in its name; shot_pixels gets decoded blocks inside the current stripe
+    // (big-endian RGB565, stride in pixels), false = write failed; shot_end closes the file, ok = the picture
+    // is complete.
     void *(*shot_begin)(void *ctx, unsigned w, unsigned h, char name[16]);
     bool (*shot_pixels)(void *ctx, void *shot, unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pixels,
                         unsigned stride);
     void (*shot_end)(void *ctx, void *shot, bool ok);
 } rfb_io_t;
+
+// Rows of one screenshot stripe for a desktop this wide (0: too wide); the stripe buffer is RFB_SHOT_BUFFER bytes.
+enum { RFB_SHOT_BUFFER = 16384 };
+unsigned rfb_shot_rows(unsigned width);
 
 // Returns a displayable error, or NULL when the user closed the viewer.
 const char *rfb_view(const rfb_io_t *io, const char *password);
