@@ -267,7 +267,8 @@ static void home_screen(const nbl_status_t *status, const char *ssid)
     for (int i = 0; i < RECENT_LINES; ++i) log[i] = tail[i];
     // The build version (git hash, "-dirty" when built with uncommitted changes) identifies the firmware.
     const char *phase = status->relay_up ? "ONLINE" : connection_phase(status), *version = esp_app_get_description()->version;
-    const char *hash = strstr(version, "-g"); // "v0.1.0-17-ga0d577d-dirty" -> "a0d577d-dirty"
+    const char *hash = NULL; // the last "-g": "v0.1.0-17-ga0d577d-dirty" -> "a0d577d-dirty"
+    for (const char *p = strstr(version, "-g"); p; p = strstr(p + 1, "-g")) hash = p;
     if (hash) version = hash + 2;
     int gap = 31 - (int)strlen(phase) - (int)strlen(version); // version at the right edge of the 32 columns
     snprintf(heading, sizeof(heading), "%s%*s%s", phase, gap > 1 ? gap : 1, " ", version);
@@ -545,18 +546,23 @@ static int wifi_choose(const netbird_settings_t *st, unsigned *failed)
         n = MAX_AP;
         if (esp_wifi_scan_get_ap_records(&n, ap) != ESP_OK) n = 0;
     }
+    bool seen[MAX_WIFI_PROFILES] = {false};
+    for (size_t i = 0; i < st->profile_count && i < MAX_WIFI_PROFILES; ++i)
+        for (uint16_t j = 0; j < n; ++j)
+            if (strcmp((const char *)ap[j].ssid, st->profiles[i].ssid) == 0) seen[i] = true;
+    bool failed_seen = false; // a profile that failed before is in range again
+    for (size_t i = 0; i < st->profile_count && i < MAX_WIFI_PROFILES; ++i)
+        if (seen[i] && (*failed & (1u << i))) failed_seen = true;
+    bool every_failed = failed_seen; // clear the memory only when all that are in range failed
+    for (size_t i = 0; i < st->profile_count && i < MAX_WIFI_PROFILES; ++i)
+        if (seen[i] && !(*failed & (1u << i))) every_failed = false;
+    if (every_failed) *failed = 0;
     int best = -1, best_rssi = -128;
-    for (int pass = 0; pass < 2 && best < 0; ++pass) {
-        if (pass == 1) {
-            if (!*failed) break;
-            *failed = 0; // every network in range failed: start over
-        }
-        for (size_t i = 0; i < st->profile_count; ++i) {
-            if (*failed & (1u << i)) continue;
-            for (uint16_t j = 0; j < n; ++j) {
-                if (strcmp((const char *)ap[j].ssid, st->profiles[i].ssid) == 0 && ap[j].rssi > best_rssi) {
-                    best = (int)i, best_rssi = ap[j].rssi;
-                }
+    for (size_t i = 0; i < st->profile_count && i < MAX_WIFI_PROFILES; ++i) {
+        if (*failed & (1u << i)) continue;
+        for (uint16_t j = 0; j < n; ++j) {
+            if (strcmp((const char *)ap[j].ssid, st->profiles[i].ssid) == 0 && ap[j].rssi > best_rssi) {
+                best = (int)i, best_rssi = ap[j].rssi;
             }
         }
     }

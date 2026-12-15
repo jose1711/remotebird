@@ -270,12 +270,15 @@ int sd_known_host(const char *hostport, const uint8_t key[32])
 
 // What screenshots and text captures did since the last report (they happen mid-session, when LOG.TXT is
 // not written), for the log line at the end of the session.
-static char capture_notes[96];
+static char capture_notes[128];
 
 void sd_capture_note(const char *fmt, ...)
 {
     size_t n = strlen(capture_notes);
-    if (n + 2 >= sizeof(capture_notes)) return;
+    if (n + 2 >= sizeof(capture_notes)) {
+        if (n + 4 < sizeof(capture_notes) && capture_notes[n - 1] != '.') strcat(capture_notes, "...");
+        return; // full: later notes are dropped, marked by "..."
+    }
     va_list args;
     va_start(args, fmt);
     snprintf(capture_notes + n, sizeof(capture_notes) - n, "%s", n ? "; " : "");
