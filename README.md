@@ -206,6 +206,23 @@ RGB/BGR stripes. Choose the sharpest line without colour fringes.
 The viewer reconnects every 3 s after a dropped connection (Esc stops it) and resumes after a Wi-Fi
 outage. It needs about 25 KB of RAM, plus 43 KB for ZRLE. Without that much memory it falls back to Hextile.
 
+### Emergency web browsing
+
+The VNC viewer can double as a pocket browser: `tools/vnc-browser.sh` starts a separate X server
+(TigerVNC `Xvnc`, port 5900) with a small Firefox window and a throw-away profile, without touching
+your own desktop. Run it on any machine reachable from the Cardputer (over NetBird or Wi-Fi), then
+connect with VNC to the address and password it prints:
+
+```
+tools/vnc-browser.sh [password] [width] [height]   # default: test1234 800 500
+```
+
+Close Firefox to stop the server. It needs `tigervnc` and `firefox`. Plain VNC is **not encrypted**,
+so use it only over NetBird or on a LAN you control, never on public Wi-Fi, and do not type real
+passwords into it otherwise. It also serves as a
+quick way to test the viewer without a real desktop. The page is small: use 2:1 (Fn+Z) to
+see more of it and mouse mode (Fn+M) to click.
+
 ### SSH
 
 | Keys | Action |
