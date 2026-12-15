@@ -68,6 +68,7 @@ typedef struct {
     int64_t shot_start;        // when the current stripe was requested
     unsigned shot_y, shot_rows, shot_got; // the stripe being fetched: first row, height, pixels received
     unsigned shot_pct;
+    uint8_t *shot_seen;        // one bit per pixel of the stripe: which have arrived (duplicates are not counted)
     bool mode_pending;         // Fn+C requested a format switch...
     bool mode_answered;        // ...the update answering the forced request arrived...
     bool mode_quiet;           // ...and the line has gone quiet: no update is on its way
@@ -447,10 +448,26 @@ static void shot_finish(rfb_t *r, bool ok)
     if (!r->shot) return;
     r->io->shot_end(r->io->ctx, r->shot, ok);
     r->shot = NULL;
+    free(r->shot_seen);
+    r->shot_seen = NULL;
     r->refresh = true; // the LCD was not updated meanwhile
     char text[24];
     snprintf(text, sizeof(text), "Saved %s", r->shot_name);
     show_label(r, ok ? text : "Screenshot failed");
+}
+
+// Notes the pixels of a block of the stripe as received; shot_got counts each pixel once, even when the
+// server sends it more than once (overlapping updates).
+static void shot_mark(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    for (unsigned j = 0; j < h; ++j) {
+        size_t bit = (size_t)(y + j - r->shot_y) * r->remote_w + x;
+        for (unsigned i = 0; i < w; ++i, ++bit) {
+            if (r->shot_seen[bit >> 3] & (1u << (bit & 7))) continue;
+            r->shot_seen[bit >> 3] |= (uint8_t)(1u << (bit & 7));
+            ++r->shot_got;
+        }
+    }
 }
 
 // A decoded block: into the screenshot file while one is made, else onto the LCD (if visible).
@@ -465,7 +482,7 @@ static void emit_tile(rfb_t *r, unsigned x, unsigned y, unsigned w, unsigned h, 
         if (!r->io->shot_pixels(r->io->ctx, r->shot, x, cy, cw, ce - cy, pix + (size_t)(cy - y) * stride, stride))
             shot_finish(r, false);
         else
-            r->shot_got += cw * (ce - cy);
+            shot_mark(r, x, cy, cw, ce - cy);
     } else {
         unsigned cx = x, cy = y, cw = w, ch = h;
         if (clip(r, &cx, &cy, &cw, &ch)) blit(r, x, y, w, h, pix, stride);
@@ -490,8 +507,14 @@ static void shot_advance(rfb_t *r)
 {
     unsigned rows = min_u(r->shot_rows, r->remote_h - r->shot_y);
     if (r->shot_got < r->remote_w * rows) return; // the rest of the stripe is still on its way
+    // an empty block tells the writer that the stripe is complete
+    if (!r->io->shot_pixels(r->io->ctx, r->shot, 0, r->shot_y, 0, 0, NULL, 0)) {
+        shot_finish(r, false);
+        return;
+    }
     r->shot_y += rows;
     r->shot_got = 0;
+    memset(r->shot_seen, 0, RFB_SHOT_BUFFER / 16);
     r->shot_start = now_ms(r);
     if (r->shot_y >= r->remote_h) {
         shot_finish(r, true);
@@ -1183,8 +1206,11 @@ static bool handle_key(rfb_t *r, int key)
             show_label(r, "Desktop too wide");
             return true;
         }
-        r->shot = r->io->shot_begin(r->io->ctx, r->remote_w, r->remote_h, r->shot_name);
+        r->shot_seen = calloc(1, RFB_SHOT_BUFFER / 16); // w * rows <= RFB_SHOT_BUFFER / 2 pixels
+        r->shot = r->shot_seen ? r->io->shot_begin(r->io->ctx, r->remote_w, r->remote_h, r->shot_name) : NULL;
         if (!r->shot) {
+            free(r->shot_seen);
+            r->shot_seen = NULL;
             show_label(r, "No SD card or RAM");
             return true;
         }
@@ -1512,7 +1538,7 @@ static const char *session(rfb_t *r, const char *password)
 
 static void free_buffers(rfb_t *r)
 {
-    free(r->in), free(r->tile), free(r->out), free(r->map_under); // rows == tile
+    free(r->in), free(r->tile), free(r->out), free(r->map_under), free(r->shot_seen); // rows == tile
 }
 
 static rfb_t *alloc_view(bool zrle)

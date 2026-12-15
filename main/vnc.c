@@ -109,7 +109,7 @@ typedef struct {
     uint8_t *buf;        // one stripe: rows x stride bytes
     unsigned w, h, stride; // stride: row length in bytes, padded to 4
     unsigned rows;       // rows of a full stripe
-    unsigned next_y, got; // the stripe being collected: first row, pixels received
+    unsigned next_y;     // first row of the stripe being collected
     long size;           // the size the header promises
     int64_t t0;          // start time, for the log
 } shot_t;
@@ -164,13 +164,20 @@ static void *io_shot_begin(void *ctx, unsigned w, unsigned h, char name[16])
     return s;
 }
 
-// Blocks lie inside the current stripe (the viewer clips them); it is written when it is complete.
+// Blocks lie inside the current stripe (the viewer clips them); the viewer says when it is complete.
 static bool io_shot_pixels(void *ctx, void *shot, unsigned x, unsigned y, unsigned w, unsigned h,
                            const uint16_t *pixels, unsigned stride)
 {
     (void)ctx;
     shot_t *s = shot;
     unsigned rows = s->h - s->next_y < s->rows ? s->h - s->next_y : s->rows;
+    if (!w && !h) { // the stripe is complete: write it in one piece
+        if (y != s->next_y) return false;
+        size_t n = (size_t)rows * s->stride;
+        if (fwrite(s->buf, 1, n, sd_capture_file(s->file)) != n) return false;
+        s->next_y += rows;
+        return true;
+    }
     if (y < s->next_y || y + h > s->next_y + rows || x + w > s->w) return false;
     for (unsigned j = 0; j < h; ++j) {
         uint16_t *dst = (uint16_t *)(s->buf + (size_t)(y + j - s->next_y) * s->stride) + x;
@@ -178,13 +185,6 @@ static bool io_shot_pixels(void *ctx, void *shot, unsigned x, unsigned y, unsign
             uint16_t v = pixels[j * stride + i];
             dst[i] = (uint16_t)(v << 8 | v >> 8);
         }
-    }
-    s->got += w * h;
-    if (s->got >= s->w * rows) {
-        size_t n = (size_t)rows * s->stride;
-        if (fwrite(s->buf, 1, n, sd_capture_file(s->file)) != n) return false;
-        s->next_y += rows;
-        s->got = 0;
     }
     return true;
 }

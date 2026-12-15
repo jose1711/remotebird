@@ -33,7 +33,8 @@ typedef struct {
     // Screenshot of the whole desktop (optional; Fn+O). The picture is fetched in horizontal stripes of
     // rfb_shot_rows(width) rows, top to bottom, so that the file can be written sequentially. shot_begin opens the
     // file (NULL: cannot) and fills in its name; shot_pixels gets decoded blocks inside the current stripe
-    // (big-endian RGB565, stride in pixels), false = write failed; shot_end closes the file, ok = the picture
+    // (big-endian RGB565, stride in pixels), false = write failed; a block with w == h == 0 means the stripe
+    // that starts at y is complete and can be written out; shot_end closes the file, ok = the picture
     // is complete.
     void *(*shot_begin)(void *ctx, unsigned w, unsigned h, char name[16]);
     bool (*shot_pixels)(void *ctx, void *shot, unsigned x, unsigned y, unsigned w, unsigned h, const uint16_t *pixels,
