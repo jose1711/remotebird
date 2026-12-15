@@ -274,6 +274,13 @@ Box drawing characters are shown as `+-|`, characters outside ISO 8859-2 without
 - Portal pages over HTTPS are fetched without verifying the certificate (portals often use self-signed ones).
 - Portals that need a password, an SMS code, a social login or other script logic are not supported.
 
+## Known issues
+
+- **VNC screenshots (Fn+O) are slow.** A whole desktop takes a long time to save (minutes for a large one).
+  The viewer has only a few KB of RAM to spare while VNC, Wi-Fi and NetBird run, so the picture is fetched and
+  written in small stripes. This is a memory limit and will not get much faster. The label at the top shows the
+  progress.
+
 ## Troubleshooting
 
 - **`ESP_ERR_NVS_NOT_ENOUGH_SPACE` when NetBird starts:** deploy once with `--sd-identity`. The script
