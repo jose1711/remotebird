@@ -214,7 +214,7 @@ your own desktop. Run it on any machine reachable from the Cardputer (over NetBi
 connect with VNC to the address and password it prints:
 
 ```
-tools/vnc-browser.sh [password] [width] [height]   # default: test1234 800 500
+tools/vnc-browser.sh [password] [width] [height]   # default: random password, 800 500
 ```
 
 Close Firefox to stop the server. It needs `tigervnc` and `firefox`. Plain VNC is **not encrypted**,

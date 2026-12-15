@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Emergency browsing and VNC testing: a separate Xvnc (port 5900) with a small Firefox window.
-# Usage: vnc-browser.sh [password] [width] [height]   (default: test1234 800 500)
+# Usage: vnc-browser.sh [password] [width] [height]   (default: random 8-character password, 800 500)
 set -euo pipefail
-pass=${1:-test1234}; w=${2:-800}; h=${3:-500}
+pass=${1:-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')}; w=${2:-800}; h=${3:-500}
 d=$(mktemp -d)
 trap 'kill "${xvnc:-}" 2>/dev/null || true; rm -rf "$d"' EXIT
 printf '%s' "$pass" | vncpasswd -f > "$d/p"
