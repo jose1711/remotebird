@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd); root=$here/../..; out=$root/docs; tmp=$root
 cc -std=gnu11 -O1 -w -I"$here/stub" -I"$root/main" "$here/screens.c" "$root/main/status_display.c" \
    "$root/main/term.c" "$root/main/fonts.c" -o "$tmp/screens"
 (cd "$tmp" && ./screens)
-for f in main peers ssh field; do magick "$tmp/$f.ppm" -scale 300% "$out/$f.png"; done
+for f in main warning peers ssh field; do magick "$tmp/$f.ppm" -scale 300% "$out/$f.png"; done
 cc -std=gnu11 -O2 -w -fPIC -shared -I"$root/main" -I"$MINIZ" "$root/main/rfb.c" "$root/main/rfb_inflate.c" \
    "$root/main/fonts.c" "$MINIZ/miniz.c" -o "$tmp/librfb.so"
 python3 "$here/vnc_shots.py" "$tmp/librfb.so" "$out"

@@ -24,6 +24,8 @@ network (in your LAN, routers, IP KVMs, NAS) are reached directly over Wi-Fi.
 | SSH terminal (7×13 font) | Peer list with tunnel state |
 | ![Main screen](docs/main.png) | ![Input field](docs/field.png) |
 | Main screen | Input field with a cursor |
+| ![Warning before an unencrypted VNC connection](docs/warning.png) | |
+| Warning before a direct (unencrypted) VNC connection | |
 
 The screenshots are rendered on a PC by the firmware's own drawing code (`tools/screenshots/make.sh`), with made-up data.
 

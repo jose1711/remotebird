@@ -33,8 +33,12 @@ int main(void)
     status_display_init();
     const char *log[] = {"Wwifi: disconnected, reason=201", "Iportal: logged in: hotspot.exam",
                          "EVNC: Connection lost, after 412", "IVNC: closed, after 95 s"};
-    display_home(true, "ONLINE", "Cafe Guest", "192.168.100.123", "100.92.14.7", "V:VNC S:SSH P:PEERS W:WI-FI", log, 4);
+    display_home(true, "ONLINE                  a0d577d", "Cafe Guest", "192.168.100.123", "100.92.14.7", "V:VNC S:SSH P:PEERS W:WI-FI", log, 4);
     save("main.ppm");
+    display_warning("VNC NOT ENCRYPTED", "Direct link, NOT via NetBird. Screen, keys and passwords are sent UNENCRYPTED. "
+                    "Anyone on this network can watch and take over. Never on public Wi-Fi.",
+                    "Enter: accept risk  Esc: back");
+    save("warning.ppm");
     display_field("SSH user@IP[:port]", "alice@100.92.31.5", 5, false, "Enter OK  Esc back");
     save("field.ppm");
     status_display3("WI-FI PORTAL", "Portal", "hotspot.example.net");
